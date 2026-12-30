@@ -67,22 +67,29 @@ def read_state() -> dict:
         return {}
 
 
-def healthy(url: str, timeout: float = 0.8) -> bool:
+def healthy(url: str, timeout: float = 1.2, attempts: int = 1) -> bool:
     if not isinstance(url, str) or not url.startswith("http://127.0.0.1"):
         return False
-    try:
-        with urllib.request.urlopen(url.rstrip("/") + "/api/state", timeout=timeout) as response:
-            payload = json.loads(response.read(65536).decode("utf-8"))
-            return response.status == 200 and bool(payload.get("ok"))
-    except Exception:
-        return False
+    target = url.rstrip("/") + "/api/state"
+    for attempt in range(max(1, attempts)):
+        try:
+            with urllib.request.urlopen(target, timeout=timeout) as response:
+                payload = json.loads(response.read(131072).decode("utf-8"))
+                if response.status == 200 and bool(payload.get("ok")):
+                    return True
+        except Exception:
+            pass
+        if attempt + 1 < attempts:
+            time.sleep(0.15)
+    return False
 
 
 def find_server() -> dict | None:
     """Return info for a running dashboard (state file first, then nearby ports)."""
     state = read_state()
     url = state.get("url")
-    if isinstance(url, str) and healthy(url):
+    # Retry the state URL once: the server may be in its brief in-place reload.
+    if isinstance(url, str) and healthy(url, timeout=1.2, attempts=2):
         return {"url": url, "port": state.get("port"), "pid": state.get("pid")}
     for port in range(DEFAULT_PORT, DEFAULT_PORT + 10):
         candidate = f"http://127.0.0.1:{port}/"
