@@ -12,6 +12,7 @@ macOS/Linux. On Windows, or whenever `provider` is `omniroute`, the app picks a
 separate local loop instead. See also:
 
 - [`apps/dashboard/README.md`](../apps/dashboard/README.md) — dashboard panels, Command deck, desktop launcher and HTTP API
+- [`docs/remote-access.md`](remote-access.md) — use the agent from a MacBook or phone (remote voice console, token auth, Tailscale Serve / Cloudflare Tunnel)
 - [`docs/tts-engines.md`](tts-engines.md) — local TTS research, benchmarks, Chatterbox Turbo / Kokoro / Piper / SAPI setup and voices
 - [`apps/steer/README-windows.md`](../apps/steer/README-windows.md) — Windows desktop helper
 - [`docs/upstream-workflow.md`](upstream-workflow.md) — keeping this branch rebased on upstream
@@ -32,6 +33,7 @@ separate local loop instead. See also:
 | Voice | GPT-Live audio / ElevenLabs files | Local neural TTS: Chatterbox Turbo (GPU, default) → Kokoro-82M (CPU, 54 voices) → Piper (optional) → Windows SAPI, with voice picker/upload/preview in the dashboard; local Whisper STT |
 | Agent on-screen control | Swift `steer` CLI | `apps/steer/steer_windows.py` (`STEER_CLI` is set automatically for pi child processes) |
 | Dashboard | Display-only viewer | Redesigned responsive app console: sidebar navigation, animated state orb, Command deck (models, voice engine/voice/speed/preview/upload, session start/stop, ask), all original panels, desktop launcher + shortcut |
+| Remote access | Localhost only | Optional token auth + mobile-first `/remote` voice console and full dashboard over Tailscale Serve or Cloudflare Tunnel; mic captured on the local device, Whisper transcription + TTS replies on the PC |
 | Settings | `.env` / constants | `apps/screen-agent/.data/settings.json` shared by agent and dashboard, hot-reloaded before every turn |
 | Events | `events.jsonl` | Same schema and ordering; additive `reply`, `model_error`, `audio_error`, `stt_error`, `control_ask`, `control_error` |
 
@@ -103,7 +105,9 @@ One turn (`LocalLive._answer`, `apps/screen-agent/local_live.py`):
 | `prompt_engineering/live-agent/local-system-prompt.md` | System prompt for the local loop |
 | `apps/steer/steer_windows.py` | Windows desktop automation CLI for pi agents |
 | `apps/dashboard/{server.py,fold.py,index.html}` | Redesigned UI, control API, settings persistence, OmniRoute catalog, live controls, TTS voice catalog/upload/preview, free-model pricing, state file |
-| `apps/dashboard/{launcher.py,icon.svg,icon.png,icon.ico}` | Desktop launcher (`--status`, `--stop`, chromeless Edge/Chrome app window) and app artwork |
+| `apps/dashboard/{launcher.py,icon.svg,icon.png,icon.ico}` | Desktop launcher (`--status`, `--stop`, chromeless Edge/Chrome app window; checks `/api/health`) and app artwork |
+| `apps/dashboard/{remote.html,remote.py}` | Mobile-first remote voice console (push-to-talk, reply audio playback) and remote access helper (`just remote token/rotate/status/url`) |
+| `just/remote/mod.just` | Remote token/URL/Tailscale command group |
 | `scripts/create-shortcut.ps1` | Creates the Windows Desktop shortcut **GPT-Live Screen Agent** |
 | `apps/screen-agent/tests/test_local_live.py` | Offline tests for settings, protocol, client, session, TTS engines/voices/worker, speech, platform |
 
@@ -253,6 +257,7 @@ started afterwards — existing agents keep the model they were started with.
 | Variable | Default | Used by |
 |---|---|---|
 | `OMNIROUTE_API_KEY` / `OPENAI_COMPATIBLE_API_KEY` | `local` | Bearer token sent to OmniRoute (`api_key()`) |
+| `DASHBOARD_TOKEN` | unset | Remote access token for the dashboard/remote console; wins over `apps/screen-agent/.data/dashboard-token.txt` (`just remote token`) |
 | `OMNIROUTE_BASE_URL` | `http://127.0.0.1:20128/v1` | Settings override / dashboard env fallback |
 | `LIVE_MODEL`, `BACKEND_MODEL`, `AGENT_MODEL` | see table above | Settings overrides |
 | `TTS_ENGINE`, `TTS_VOICE`, `TTS_SPEED` | see table above | Settings overrides for local speech |
@@ -506,11 +511,23 @@ top bar below 1080 px; no horizontal page overflow at phone widths.
   page for tab icon and sidebar brand), `icon.png` (256 px) and `icon.ico`
   (16–256 px multi-size).
 
+### Remote voice console and token auth
+
+When the PC is reached through RustDesk (which does not carry the MacBook's microphone), use the browser on the MacBook/phone through an HTTPS tunnel — Tailscale Serve (recommended) or Cloudflare Tunnel. The server still binds `127.0.0.1:8765`; it exposes:
+
+- `/remote` (`remote.html`): mobile-first voice console — Start/Stop session, big push-to-talk orb (MediaRecorder captures the local mic), live transcript + reply bubbles, automatic Web Audio playback of `speech-N.wav` plus Replay. `POST /api/remote/voice` converts with ffmpeg, transcribes with local Whisper via `tts_cli.py serve`, and appends a `control.jsonl` ask with `"from":"remote"`. `GET /api/remote/replies` + `GET /api/audio` deliver reply text and WAVs. The full dashboard (`/`) also works remotely for models, voice, previews and all panels.
+- **Token auth** (`DASHBOARD_TOKEN` or `.data/dashboard-token.txt` from `just remote token`): when set, all pages and `/api/*` routes require the token (Unlock page, HttpOnly `gpt_live_token` cookie, Bearer/header/`?token=` accepted); `GET /api/health` stays open for the launcher. `just remote rotate` invalidates old cookies; delete the token file to disable login for local-only use.
+- **Commands:** `just remote token|rotate|status|url` (status detects Tailscale and prints Serve/Cloudflare commands and shareable URLs).
+- **Network:** `tailscale serve --bg 8765` (this PC's Tailscale DNS name is `tba-server.tail8ac87b.ts.net`; Serve must be enabled once via the link shown on first use) or `cloudflared tunnel --url http://127.0.0.1:8765` (cloudflared is installed). Full guide: [`docs/remote-access.md`](remote-access.md).
+
 ### HTTP API
 
 | Method and path | Purpose |
 |---|---|
-| `GET /` | Dashboard page |
+| `GET /` | Dashboard page (or Unlock page when a token is configured) |
+| `GET /remote` | Remote voice console page |
+| `GET /api/health` | Unauthenticated `{ok:true, app:"gpt-live-dashboard"}` for the launcher |
+| `POST /api/auth` | `{token}` → sets HttpOnly cookie; 401 if wrong |
 | `GET /stream?run=<id\|latest>` | Server-sent events, one full snapshot per update |
 | `GET /api/state` | `{ok, settings, omni, session, runs, active_run, freefall, tts}` (`tts` = availability + engines) |
 | `GET /api/models?refresh=1` | OmniRoute catalog (15 s timeout, 60 s cache per base URL) |
@@ -524,6 +541,9 @@ top bar below 1080 px; no horizontal page overflow at phone widths.
 | `POST /api/tts/preview` | `{engine?, voice?, speed?, text?}` → synthesize through the persistent preview worker, return metadata and URL |
 | `GET /api/tts/preview.wav` | Last preview WAV (`audio/wav`, no-store) |
 | `POST /api/voices?name=<stem>` | Upload a validated 5–120 s 16-bit PCM WAV reference clip to `.data/voices/<stem>.wav` |
+| `POST /api/remote/voice?run=<id\|latest>` | Raw audio (webm/ogg/mp4/mpeg/wav, ≤12 MB, ≤60 s) → ffmpeg → Whisper transcript → `control.jsonl` ask `from:"remote"` |
+| `GET /api/remote/replies?run=<id\|latest>` | Recent `reply` events with `audio_url` for existing `speech-N.wav` files |
+| `GET /api/audio?run=<id>&file=speech-N.wav` | Reply WAV bytes (only `speech-N.wav` inside a known run folder) |
 
 ### `control.jsonl` protocol
 
@@ -585,7 +605,16 @@ just dash status                          # JSON status of the launcher-managed 
 just dash stop                            # stop the launcher-managed server
 just dash shortcut                        # create the Desktop shortcut (Windows)
 just dash check                           # dashboard offline tests
+just remote token                         # create/print the remote access token
+just remote rotate                        # replace the token (old cookies invalid)
+just remote status                        # local + Tailscale URLs and tunnel hints
+just remote url                           # best remote voice console URL
 ```
+
+Remote use from a MacBook Air or phone (when RustDesk does not carry the mic):
+open the HTTPS Tailscale Serve / Cloudflare Tunnel URL on the device, unlock with
+the token, press **Start session** on `/remote`, tap the orb to speak, and hear
+the reply on that device. See [`docs/remote-access.md`](remote-access.md).
 
 Slash commands (typed or dashboard quick buttons): `/explain`, `/changes`,
 `/next`, `/status`, `/agents`, `/help`, `/quit`. `/explain`, `/changes` and
@@ -637,6 +666,13 @@ used), `speech-N.wav`, `voice-*.wav`, and `agents/<name>/` for pi agents.
   UTF-8 and falls back to ASCII if a stream cannot be reconfigured, so symbols
   such as `→` and `…` cannot crash a session when output is piped or logged
   (the dashboard sets `PYTHONUTF8=1` for its child process as well).
+- **Remote access needs a tunnel and HTTPS.** Microphone capture in a browser
+  requires a secure context; use Tailscale Serve or a Cloudflare Tunnel in front
+  of `127.0.0.1:8765` and set a token. Remote voice is push-to-talk (record →
+  upload → local Whisper → model → TTS → download/play), not full duplex:
+  expect ~4–5 s Whisper with `base` plus the model turn and TTS. Audio keys off
+  a single shared token (no per-user accounts). Tailscale Serve is not enabled
+  on this tailnet yet; enable it once via the link shown by `tailscale serve`.
 - **Not verified / not ported:** pi agent operating a real third-party app
   through `steer_windows.py` end-to-end (the helper itself is tested against a
   tkinter window), Windows UI Automation/OCR, and barge-in/full-duplex audio.
@@ -651,7 +687,7 @@ used), `speech-N.wav`, `voice-*.wav`, and `agents/<name>/` for pi agents.
 cd apps\screen-agent
 uv run --locked python -m unittest discover -s tests -v
 
-# dashboard: 110 tests on Windows, 3.9+ stdlib only
+# dashboard: 120 tests on Windows, 3.9+ stdlib only
 cd ..\dashboard
 python -m unittest discover -s tests -v
 
@@ -676,6 +712,14 @@ just check
   serving, persistent preview worker (round trip, warm reuse, error handling,
   close) with a stub `tts_cli.py`, settings validation for TTS, and page
   assertions for the new Command deck, voice controls and API paths.
+- Remote access tests: `/api/health` open vs token gating, login page, cookie/
+  Bearer/header/`?token=` auth, redirect stripping token, token file vs env
+  precedence; remote voice upload success (transcript normalized, control ask
+  `from:"remote"`, temp cleanup), no-live-run/stopped/old-run 400/409, upload
+  validation and conversion/STT/empty/long errors 400/413/422/502/503,
+  replies listing with audio URLs, `/api/audio` serving/traversal/missing
+  errors, `TtsPreviewService.transcribe` with a stub worker, and `remote.html`
+  self-contained/icon checks.
 - Existing Windows compatibility fixes: UTF-8 file access in dashboard tests,
   CRLF-tolerant icon comparison, Windows timings in `test_console.py`, POSIX
   skips in herdr/pty tests, `TemporaryDirectory` for pi session reader.
@@ -708,6 +752,16 @@ just check
     clicking it launched the chromeless Chrome app window at
     `http://127.0.0.1:8765/`; `just dash stop`/`--status` verified the
     launcher-managed server lifecycle.
+  - Remote voice end-to-end (run `20261230-171520`, token auth enabled): a
+    Kokoro-generated WAV "What is on the screen right now?" posted to
+    `/api/remote/voice` → Whisper transcript matched in 4.3 s → `control.jsonl`
+    ask `from:"remote"` → reply event `tts_engine:chatterbox`, `speech-1.wav` →
+    `/api/remote/replies` returned `audio_url` → `/api/audio` served a 1.07 MB
+    24 kHz WAV; no audio/model/stt errors. Without the token `/api/state`
+    returned 401 while `/api/health` stayed 200 and the launcher reported
+    running. Playwright on a 390×844 viewport verified the Unlock page, cookie
+    login, remote page, Start/Stop session, fake-microphone MediaRecorder
+    upload (422 empty speech handled cleanly), and no JS exceptions.
 
 `python` on `PATH` is fine for the dashboard (stdlib only); the app itself uses
 the uv-managed Python 3.12 venv.
@@ -741,6 +795,7 @@ the uv-managed Python 3.12 venv.
 
 - `.env.example` — all supported variables, with the fork's section
 - `apps/screen-agent/.data/settings.json` — local settings (gitignored)
+- `docs/remote-access.md` — remote voice console, token auth, Tailscale Serve / Cloudflare Tunnel setup and troubleshooting
 - `docs/tts-engines.md` — local TTS options, benchmarks, voices and troubleshooting
 - `apps/dashboard/README.md` — panel reference, Command deck, launcher, settings schema, API, control protocol
 - `apps/dashboard/launcher.py`, `icon.*`, `scripts/create-shortcut.ps1` — desktop app entry point and artwork

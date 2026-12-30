@@ -14,6 +14,8 @@ The page reads the `events.jsonl` file each run already writes, so it works the 
 | `just dash status` | JSON status of the background dashboard server |
 | `just dash stop` | Stop the background dashboard server started by the launcher |
 | `just dash shortcut` | Create the Windows Desktop shortcut **GPT-Live Screen Agent** (launcher + `icon.ico`) |
+| `just remote token` / `rotate` | Create/print or rotate the dashboard access token in `../screen-agent/.data/dashboard-token.txt` |
+| `just remote status` / `url` | Token state, local/Tailscale URLs and Tailscale Serve / Cloudflare Tunnel hints (`--json` supported) |
 | `just dash replay` | Play the newest recorded run again at its recorded pace. No paid call |
 | `just dash replay 20261220-195120 4` | Play one run at 4x |
 | `just dash replay 20261220-195120 4 gpt-6.3-astra` | The same, and state the backend model for a run recorded without one |
@@ -34,6 +36,17 @@ Start it before or after the session. It switches to a new run when one starts, 
 - `--status` prints `{ok, running, url, port, pid}` and exits 0/1. `--stop` terminates the background server recorded in `dashboard.json` (verifying the URL first). `--no-open` starts without a window. `--port N` picks the starting port.
 - The Windows shortcut targets `pythonw.exe "...\apps\dashboard\launcher.py"` with icon `apps/dashboard/icon.ico`; `scripts/create-shortcut.ps1` creates it on the Desktop (add `-StartMenu` to also add it to Start Menu Programs). Failures show a Windows message box with the server log tail when there is no console.
 - Artwork: `icon.svg` (source), `icon.png` (256 px) and `icon.ico` (16–256 px multi-size). The page embeds `icon.svg` as base64 for the tab icon and sidebar brand mark.
+
+## Remote voice console and access token
+
+For a MacBook or phone (including when the PC is reached through RustDesk, which does not forward the local microphone), open the dashboard through an HTTPS tunnel — Tailscale Serve (recommended) or a Cloudflare Tunnel — and use the mobile-first voice console at `/remote` (`remote.html`). Full setup, security and troubleshooting: [docs/remote-access.md](../../docs/remote-access.md).
+
+- **Microphone on the local device:** `/remote` records with `MediaRecorder` (webm/ogg/mp4), uploads raw audio to `POST /api/remote/voice`, where ffmpeg converts it to 16 kHz mono WAV and the screen-agent venv's local Whisper transcribes it. The transcript is queued as a `control.jsonl` ask with `"from":"remote"`.
+- **Replies on the local device:** the page polls `/api/remote/replies` for `reply` events with `audio_url`, fetches `/api/audio?run=…&file=speech-N.wav`, decodes it with Web Audio (unlocked on the first tap) and plays it; every bubble also has a **Replay** button. If the browser blocks autoplay, Replay works on the next tap.
+- **Session control:** the page shows the state pill, live model, masked run id and voice engine, with **Start session** (`POST /api/session/start` using saved settings) and **Stop**. The talk orb is enabled only while a dashboard-started session is live. A **Full dashboard ↗** link opens `/`.
+- **Token auth (optional, off when no token exists):** `just remote token` writes `../screen-agent/.data/dashboard-token.txt` (or set `DASHBOARD_TOKEN`, which wins). The server reads it on every request. When set, all pages and `/api/*` routes require the token via `Authorization: Bearer`, `X-Dashboard-Token`, `?token=` or the HttpOnly `gpt_live_token` cookie (30 days); `/` and `/remote` show an inline **Unlock** page, and a valid `?token=` sets the cookie and redirects to a clean URL. `POST /api/auth {"token":…}` sets the same cookie. `GET /api/health` stays open (`{ok:true, app:"gpt-live-dashboard"}`) so the desktop launcher keeps working with auth enabled. Rotate with `just remote rotate`.
+- **Limits:** remote recordings are capped at 12 MB and 60 seconds (0.25 s minimum), transcripts at 1000 characters; temp files in `.data/remote/` are removed after transcription. `/api/audio` only serves `speech-N.wav` from a known run folder. ffmpeg must be on `PATH` (this PC has 8.1).
+- The same persistent `tts_cli.py serve` worker that synthesizes previews also handles `transcribe` requests for remote voice (serialized with previews).
 
 ## Command deck
 
@@ -94,8 +107,11 @@ All JSON responses set `Cache-Control: no-store`. Unknown `/api/*` routes return
 
 | Method and path | What it does |
 |---|---|
-| `GET /` | The dashboard page |
-| `GET /stream?run=<id|latest>` | Server-sent events with one full snapshot per update. Unknown ids fall back to the newest run |
+| `GET /` | The dashboard page (or the Unlock page when a token is configured and not presented) |
+| `GET /remote` | Mobile-first remote voice console (`remote.html`; Unlock page when locked) |
+| `GET /api/health` | Unauthenticated `{ok:true, app:"gpt-live-dashboard"}` for the launcher |
+| `POST /api/auth` | `{token}` → 200 + HttpOnly `gpt_live_token` cookie; 401 if wrong; `{ok:true, auth_required:false}` when auth is disabled |
+| `GET /stream?run=<id\|latest>` | Server-sent events with one full snapshot per update. Unknown ids fall back to the newest run |
 | `GET /api/state` | `{ok, settings, omni, session, runs, active_run, freefall, tts}`. `omni` is `{ok, base_url, model_count, error, checked_at}` from the 60 second catalog cache; `session` is `{running, pid, run_id, started_at, exit_code, message}`; `runs` is newest first; `freefall` is `{present}`; `tts` is `{available:{chatterbox,kokoro,piper,sapi}, engines:[...]}` from cheap file/CLI checks |
 | `GET /api/models?refresh=1` | `{ok, base_url, models, error}`. Fetches `{base_url}/models` with the Bearer key (15 second timeout), caches the result (including errors) for 60 seconds per `base_url`. On error still HTTP 200 with `ok:false`, the error and the cached models or `[]` |
 | `GET /api/session` | `{ok, running, pid, run_id, started_at, exit_code, message}` |
@@ -108,6 +124,9 @@ All JSON responses set `Cache-Control: no-store`. Unknown `/api/*` routes return
 | `POST /api/tts/preview` | Optional JSON `{engine?, voice?, speed?, text?}` (defaults from settings; text 1–300 chars). Uses a persistent `tts_cli.py serve` worker in the screen-agent venv (models stay loaded), writes `.data/preview/voice-preview.wav`, and returns `{ok, url, engine, voice, requested_engine, fallback_from, duration, gen_seconds, load_seconds, device, text}` or 400/502 errors |
 | `GET /api/tts/preview.wav` | The last voice preview WAV (`audio/wav`, no-store); 404 JSON before the first preview |
 | `POST /api/voices?name=<stem>` | Raw WAV body (Content-Type `audio/wav`, max 25 MB). Validates name (`[A-Za-z0-9][A-Za-z0-9 _.-]{0,48}`, not `default`), RIFF/WAVE, mono/stereo, 16-bit PCM, ≥8 kHz, 5–120 s; stores atomically at `.data/voices/<stem>.wav`; returns `{ok, voice:{id,label,group,duration,sample_rate,channels}}` or 400/413 |
+| `POST /api/remote/voice?run=<id\|latest>` | Raw microphone audio (webm/ogg/mp4/mpeg/wav or octet-stream, ≤12 MB). ffmpeg → 16 kHz mono WAV, duration 0.25–60 s, local Whisper transcription, append remote ask. Returns `{ok, run, text, duration, stt_seconds, stt_model}`; errors 400/409/413/422/502/503 |
+| `GET /api/remote/replies?run=<id\|latest>` | `{ok, run, replies:[{t,text,audio_file,audio_url,audio_samples,tts_engine,tts_voice}]}` from the run's `reply` events (last 30); `audio_url` is `/api/audio?run=…&file=speech-N.wav&v=<mtime>` when that WAV exists |
+| `GET /api/audio?run=<id>&file=speech-N.wav` | Reply WAV (`audio/wav`, no-store); only `speech-N.wav` from a known run folder (400 invalid, 404 missing) |
 
 `GET /api/models` returns models as `{id, name, provider, free, auto, vision, tools, context, price}`:
 
@@ -123,10 +142,11 @@ All JSON responses set `Cache-Control: no-store`. Unknown `/api/*` routes return
 
 Each run folder can hold a `control.jsonl`; the dashboard appends one JSON object per line, UTF-8, flushed to disk:
 
-- `{"type":"ask","text":"...","from":"dashboard","at":1712345678.123}` for every accepted ask.
+- `{"type":"ask","text":"...","from":"dashboard","at":1712345678.123}` for every accepted dashboard ask.
+- `{"type":"ask","text":"...","from":"remote","at":1712345678.456}` for every accepted remote voice question (transcribed on the PC).
 - `{"type":"stop"}` for a stop request.
 
-The dashboard only writes to the shared `settings.json`, a scanned run's `control.jsonl`, `dashboard-session.log`, `dashboard.json` (server state), `preview/voice-preview.wav`, `tts-preview.log`, uploaded `voices/*.wav` and the screen-agent's `tts-worker.log` under `apps/screen-agent/.data/`. Run ids from requests are checked against the scanned run folders before use, so ids such as `../../etc` are ignored and fall back to a known run.
+The dashboard only writes to the shared `settings.json`, a scanned run's `control.jsonl`, `dashboard-session.log`, `dashboard.json` (server state), `preview/voice-preview.wav`, `tts-preview.log`, uploaded `voices/*.wav`, temporary `remote/input-*` files (deleted after transcription), the token file `dashboard-token.txt` (via `just remote token`, not the server) and the screen-agent's `tts-worker.log` under `apps/screen-agent/.data/`. Run ids from requests are checked against the scanned run folders before use, so ids such as `../../etc` are ignored and fall back to a known run.
 
 ## What it shows
 
@@ -192,11 +212,13 @@ Any other event is counted and shown in the stream as it is. Local-loop runs als
 | File | Purpose |
 |---|---|
 | `fold.py` | Turns events into the state the page shows, including free and local-loop pricing and voice-engine config. No file access and no clock, so it is unit tested |
-| `server.py` | Finds runs, tails the newest log, sends one full snapshot per update over server-sent events, serves the `/api/*` control endpoints (settings, models, session, ask, log tail, voices, voice upload, TTS preview), manages the persistent preview worker, writes `dashboard.json`, opens app windows, and replays recorded runs. Standard library only, including `urllib.request` for OmniRoute |
-| `index.html` | The redesigned responsive page: sidebar, top bar with state orb, Command deck (models, session, voice), board of all panels. No build step, no external requests; icon and small UI glyphs are inline |
-| `launcher.py` | Desktop launcher: starts/checks the background server, opens the chromeless Edge/Chrome app window, `--status`, `--stop` |
+| `server.py` | Finds runs, tails the newest log, sends one full snapshot per update over server-sent events, serves the `/api/*` control endpoints (settings, models, session, ask, log tail, voices, voice upload, TTS preview, remote voice/replies/audio, auth), token gate/cookies/login page, ffmpeg conversion, persistent preview/STT worker, writes `dashboard.json`, opens app windows, and replays recorded runs. Standard library only, including `urllib.request` for OmniRoute |
+| `index.html` | The redesigned responsive page: sidebar, top bar with state orb, Command deck (models, session, voice), board of all panels; sidebar link to `/remote`. No build step, no external requests; icon and small UI glyphs are inline |
+| `remote.html` | Mobile-first remote voice console: push-to-talk MediaRecorder upload, live transcript/reply bubbles, Web Audio reply playback with Replay, Start/Stop session, auth overlay |
+| `launcher.py` | Desktop launcher: starts/checks the background server (`/api/health`), opens the chromeless Edge/Chrome app window, `--status`, `--stop` |
+| `remote.py` | Remote access helper: token create/rotate, Tailscale detection, shareable remote URLs and tunnel hints |
 | `icon.svg` / `icon.png` / `icon.ico` | App artwork for the page, docs and Windows shortcut |
 | `fixtures/` | Three real runs with home folder paths removed. `standby-run.jsonl` is a short run with standby on. `herdr-voice-agent.jsonl` is a herdr mode run with every current event and feeds `just dash sample`. `recorded-voice-agents.jsonl` is an older pi mode run without a config event |
-| `tests/` | 110 offline tests. Control API tests use a fake OmniRoute HTTP server, a fake process and a stub TTS worker, so they need no network, no agent, no GPU and no API key |
+| `tests/` | 120 offline tests. Control API tests use a fake OmniRoute HTTP server, a fake process, a stub TTS/STT worker and patched audio conversion, so they need no network, no agent, no GPU and no API key |
 
 A replay writes a temporary copy under `.data/replays/` and removes it on exit.

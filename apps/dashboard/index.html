@@ -97,6 +97,8 @@ button { cursor: pointer; }
 .side-foot { margin-top: auto; padding: 10px 10px 2px; border-top: 1px solid var(--border); }
 .side-status { display: flex; align-items: center; gap: 8px; font-size: .8125rem; color: var(--ink2); }
 .side-hint { margin-top: 4px; font-size: .6875rem; line-height: 1.45; color: var(--faint); }
+.side-link { display: flex; align-items: center; gap: 7px; margin-top: 9px; padding: 7px 9px; border-radius: 9px; border: 1px solid var(--border); background: rgba(255,255,255,.03); color: var(--ink2); text-decoration: none; font-size: .8125rem; font-weight: 600; }
+.side-link:hover { color: var(--ink); border-color: rgba(255,107,61,.4); background: rgba(255,107,61,.08); }
 .workspace { min-width: 0; width: 100%; max-width: 1720px; margin: 0 auto; padding: 18px 22px 44px; display: flex; flex-direction: column; gap: 14px; }
 
 /* ---- panels and headings ---- */
@@ -490,6 +492,7 @@ tr.error td { color: var(--ink); }
     <div class="side-foot">
       <div class="side-status"><span id="link" title="Connection to the dashboard server">●</span><span>Local dashboard</span></div>
       <div class="side-hint">Runs on 127.0.0.1. No external requests, no keys in the page.</div>
+      <a class="side-link" href="/remote">Remote voice console ↗</a>
     </div>
   </aside>
 

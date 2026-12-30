@@ -1,6 +1,7 @@
 # Remote access + remote voice control — implementation plan and handoff
 
 - **Updated:** 2026-12-30
+- **Status:** Implemented on 2026-12-30. This file is kept as the implementation record; the user guide is [remote-access.md](remote-access.md).
 - **Branch:** `feat/windows-free-models`
 - **Fork:** `origin` = `https://github.com/pmb2/oai-video-agent.git`, `upstream` = `https://github.com/disler/oai-video-agent.git`
 - **Last pushed commit:** `0579fca` — *Harden launcher health checks against transient server reloads* (previous: `5b298c3` TTS/launcher/UI, `52d43aa` Windows/free models, `4ae0bce` upstream)

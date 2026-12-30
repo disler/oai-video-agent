@@ -13,6 +13,7 @@ anything to a third party, and the server binds 127.0.0.1 only.
 
 import argparse
 import atexit
+import hmac
 import io
 import json
 import math
@@ -32,7 +33,7 @@ import wave
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 from fold import Fold
 
@@ -46,6 +47,26 @@ CONTROL = "control.jsonl"
 SETTINGS_NAME = "settings.json"
 SESSION_LOG_NAME = "dashboard-session.log"
 STATE_NAME = "dashboard.json"
+TOKEN_NAME = "dashboard-token.txt"
+COOKIE_NAME = "gpt_live_token"
+REMOTE_DIR_NAME = "remote"
+MAX_REMOTE_AUDIO = 12 * 1024 * 1024
+MAX_REMOTE_SECONDS = 60.0
+MIN_REMOTE_SECONDS = 0.25
+REMOTE_AUDIO_RE = re.compile(r"^speech-\d+\.wav$")
+AUDIO_SUFFIXES = {
+    "audio/webm": ".webm",
+    "video/webm": ".webm",
+    "audio/ogg": ".ogg",
+    "audio/mp4": ".m4a",
+    "audio/x-m4a": ".m4a",
+    "audio/mpeg": ".mp3",
+    "audio/wav": ".wav",
+    "audio/x-wav": ".wav",
+    "audio/wave": ".wav",
+    "application/octet-stream": ".webm",
+    "": ".webm",
+}
 STALL = 15  # seconds without the 5 second stats event before a run counts as stalled
 STALL_OLD = 300  # the same for runs recorded before the stats event
 
@@ -657,8 +678,239 @@ def save_voice(server, name, raw):
     }
 
 
+# ---- remote voice console: token auth, audio conversion, replies ----
+
+
+def auth_token(data_dir=None):
+    """Access token for remote use. Empty means auth is disabled (localhost mode)."""
+    env = (os.environ.get("DASHBOARD_TOKEN") or "").strip()
+    if env:
+        return env
+    path = (Path(data_dir) if data_dir else DATA) / TOKEN_NAME
+    try:
+        return path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def token_matches(expected, supplied):
+    if not expected or not supplied:
+        return False
+    return hmac.compare_digest(expected.encode("utf-8"), supplied.encode("utf-8"))
+
+
+def cookie_header(token):
+    return f"{COOKIE_NAME}={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000"
+
+
+def login_page(next_path="/"):
+    """Small self-contained token login page shown when DASHBOARD_TOKEN is set."""
+    safe_next = next_path if next_path in ("/", "/remote") else "/"
+    next_js = json.dumps(safe_next)
+    return f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Unlock · GPT-Live Screen Agent</title>
+<style>
+:root {{ color-scheme: dark; }}
+* {{ box-sizing: border-box; }}
+body {{ margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 22px;
+  background: radial-gradient(700px 420px at 20% 0%, rgba(255,107,61,.16), transparent 62%), #08090c;
+  color: #f6f5f3; font: 16px/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }}
+.card {{ width: min(420px, 100%); padding: 26px 24px; border-radius: 18px; border: 1px solid rgba(255,255,255,.1);
+  background: linear-gradient(158deg, #1c1f27, #12141a); box-shadow: 0 22px 60px rgba(0,0,0,.45); }}
+.orb {{ width: 46px; height: 46px; border-radius: 50%; margin-bottom: 14px;
+  background: radial-gradient(circle at 34% 30%, #ffd7b8, #ff9159 34%, #ff5d31 72%, #cf3d17);
+  box-shadow: 0 0 0 5px rgba(255,107,61,.12), 0 0 30px rgba(255,107,61,.35); }}
+h1 {{ margin: 0 0 6px; font-size: 22px; letter-spacing: -.01em; }}
+p {{ margin: 0 0 18px; color: #b9b7b2; font-size: .9rem; }}
+label {{ display: block; font-size: .75rem; font-weight: 650; letter-spacing: .08em; text-transform: uppercase; color: #9b9a96; margin-bottom: 6px; }}
+input {{ width: 100%; height: 44px; padding: 0 12px; border-radius: 11px; border: 1px solid rgba(255,255,255,.14);
+  background: #0b0d12; color: #fff; font: inherit; }}
+input:focus {{ outline: none; border-color: rgba(255,107,61,.6); box-shadow: 0 0 0 3px rgba(255,107,61,.14); }}
+button {{ margin-top: 14px; width: 100%; height: 44px; border: 0; border-radius: 11px; cursor: pointer;
+  background: linear-gradient(180deg, #ff8d5c, #f56436); color: #1c0c06; font: 650 16px/1 inherit; }}
+button:disabled {{ opacity: .55; cursor: default; }}
+#err {{ margin: 12px 0 0; min-height: 1.2em; color: #fca5a5; font-size: .85rem; }}
+</style></head>
+<body>
+<form class="card" id="login">
+  <div class="orb" aria-hidden="true"></div>
+  <h1>Unlock screen agent</h1>
+  <p>Enter the dashboard token from <code>just remote token</code> on the host PC.</p>
+  <label for="token">Dashboard token</label>
+  <input id="token" name="token" type="password" autocomplete="current-password" autofocus>
+  <button id="submit" type="submit">Unlock dashboard</button>
+  <p id="err" role="alert"></p>
+</form>
+<script>
+const form = document.getElementById("login");
+const input = document.getElementById("token");
+const err = document.getElementById("err");
+const button = document.getElementById("submit");
+form.addEventListener("submit", async (event) => {{
+  event.preventDefault();
+  const token = input.value.trim();
+  if (!token) {{ err.textContent = "Enter the dashboard token."; return; }}
+  button.disabled = true;
+  try {{
+    const response = await fetch("/api/auth", {{
+      method: "POST",
+      headers: {{ "Content-Type": "application/json" }},
+      body: JSON.stringify({{ token }}),
+    }});
+    const data = await response.json();
+    if (response.ok && data.ok) {{ location.replace({next_js}); return; }}
+    err.textContent = data.error || "That token was not accepted.";
+  }} catch (error) {{
+    err.textContent = "Could not reach the dashboard server.";
+  }} finally {{
+    button.disabled = false;
+  }}
+}});
+</script>
+</body></html>
+"""
+
+
+def convert_to_wav(source, target, timeout=60):
+    """Decode a browser recording to 16 kHz mono 16-bit PCM WAV with ffmpeg."""
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise RuntimeError(
+            "ffmpeg is not on PATH; it is needed to convert browser recordings to WAV."
+        )
+    try:
+        done = subprocess.run(
+            [
+                ffmpeg,
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-i",
+                str(source),
+                "-ar",
+                "16000",
+                "-ac",
+                "1",
+                "-c:a",
+                "pcm_s16le",
+                str(target),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise ValueError("Audio conversion timed out.") from exc
+    target = Path(target)
+    if done.returncode != 0 or not target.is_file() or target.stat().st_size < 44:
+        detail = (done.stderr or done.stdout or "").strip()[:300]
+        raise ValueError("Could not decode the recording: " + (detail or f"ffmpeg exit {done.returncode}"))
+    return target
+
+
+def wav_duration(path):
+    try:
+        with wave.open(str(path), "rb") as audio:
+            rate = audio.getframerate() or 0
+            return audio.getnframes() / rate if rate else 0.0
+    except (OSError, wave.Error, EOFError):
+        return 0.0
+
+
+def run_audio_path(server, run_id, filename):
+    """Resolve an allowed reply WAV inside a known run folder."""
+    runs = server.runs()
+    known = {run["id"]: run for run in runs}
+    if not isinstance(run_id, str) or run_id not in known:
+        raise FileNotFoundError("Run not found.")
+    if not isinstance(filename, str) or not REMOTE_AUDIO_RE.match(filename):
+        raise ValueError("Only reply audio files (speech-N.wav) are served.")
+    folder = known[run_id]["path"].parent.resolve()
+    target = (folder / filename).resolve()
+    if target.parent != folder:
+        raise ValueError("Audio path is outside the run folder.")
+    if not target.is_file():
+        raise FileNotFoundError("Audio file not found.")
+    return target
+
+
+def run_replies(server, wanted="latest"):
+    """Recent reply events for a run, with URLs for their speech WAVs."""
+    runs = server.runs()
+    known = {run["id"]: run for run in runs}
+    run = None
+    if isinstance(wanted, str) and wanted in known:
+        run = known[wanted]
+    elif runs:
+        run = runs[0]
+    if run is None:
+        return {"ok": True, "run": None, "replies": []}
+    data = b""
+    try:
+        with run["path"].open("rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            size = handle.tell()
+            handle.seek(max(0, size - 512 * 1024))
+            data = handle.read()
+    except OSError:
+        data = b""
+    folder = run["path"].parent
+    replies = []
+    for raw in data.splitlines():
+        try:
+            event = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(event, dict) or event.get("event") != "reply":
+            continue
+        audio_file = event.get("audio_file")
+        audio_url = None
+        if isinstance(audio_file, str) and REMOTE_AUDIO_RE.match(audio_file):
+            audio_path = folder / audio_file
+            if audio_path.is_file():
+                audio_url = (
+                    f"/api/audio?run={quote(run['id'])}&file={quote(audio_file)}"
+                    f"&v={int(audio_path.stat().st_mtime * 1000)}"
+                )
+        replies.append(
+            {
+                "t": event.get("t"),
+                "text": str(event.get("text") or ""),
+                "audio_file": audio_file,
+                "audio_url": audio_url,
+                "audio_samples": event.get("audio_samples"),
+                "tts_engine": event.get("tts_engine"),
+                "tts_voice": event.get("tts_voice"),
+            }
+        )
+    return {"ok": True, "run": run["id"], "replies": replies[-30:]}
+
+
+def live_run_for_question(server, wanted=None):
+    """Resolve the run for a remote question; require that it still looks live."""
+    runs = server.runs()
+    known = {run["id"]: run for run in runs}
+    run = None
+    if isinstance(wanted, str) and wanted in known:
+        run = known[wanted]
+    elif server.pinned and server.pinned != "latest" and server.pinned in known:
+        run = known[server.pinned]
+    elif runs:
+        run = runs[0]
+    if run is None:
+        raise LookupError("No run yet. Start a session first.")
+    session = server.session.status(runs)
+    fresh = (time.time() - run["changed"]) <= LIVE_RUN_WINDOW
+    if last_line_is_stopped(run["path"]) or not (fresh or session.get("running")):
+        raise RuntimeError("No live session is running. Start a session first.")
+    return run
+
+
 class TtsPreviewService:
-    """One persistent ``tts_cli.py serve`` process for voice previews.
+    """One persistent ``tts_cli.py serve`` process for voice previews and STT.
 
     The worker loads Chatterbox/Kokoro once and keeps the models warm, so the
     first preview after starting the dashboard pays the model load and later
@@ -850,6 +1102,22 @@ class TtsPreviewService:
             "load_seconds": answer.get("load_seconds"),
             "device": answer.get("device"),
             "text": text,
+        }
+
+    def transcribe(self, path, model=None):
+        """Transcribe a 16 kHz WAV with the screen-agent venv's local Whisper."""
+        payload = {
+            "cmd": "transcribe",
+            "path": str(path),
+            "model": model or os.environ.get("WHISPER_MODEL", "base"),
+        }
+        answer = self.request(
+            payload, timeout=float(os.environ.get("TTS_TRANSCRIBE_TIMEOUT", "240"))
+        )
+        return {
+            "text": str(answer.get("text") or "").strip(),
+            "model": answer.get("model"),
+            "seconds": answer.get("seconds"),
         }
 
 
@@ -1435,17 +1703,76 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def reply(self, status, kind, body):
+    def reply(self, status, kind, body, headers=None):
         self.send_response(status)
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        for name, value in headers or ():
+            self.send_header(name, value)
         self.end_headers()
         self.wfile.write(body)
 
-    def reply_json(self, status, payload):
+    def reply_json(self, status, payload, headers=None):
         body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
-        self.reply(status, "application/json; charset=utf-8", body)
+        self.reply(status, "application/json; charset=utf-8", body, headers)
+
+    def _cookie_token(self):
+        raw = self.headers.get("Cookie") or ""
+        for part in raw.split(";"):
+            name, _, value = part.strip().partition("=")
+            if name == COOKIE_NAME:
+                return value.strip().strip('"')
+        return ""
+
+    def _supplied_token(self, query):
+        header = self.headers.get("Authorization") or ""
+        if header.lower().startswith("bearer "):
+            candidate = header[7:].strip()
+            if candidate:
+                return candidate
+        direct = self.headers.get("X-Dashboard-Token")
+        if direct:
+            return direct.strip()
+        return (query.get("token") or [""])[0] or self._cookie_token()
+
+    def _discard_body(self, max_bytes=MAX_REMOTE_AUDIO + 1024):
+        """Drain an upload body before replying so clients receive the JSON error cleanly."""
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return
+        remaining = min(max(0, length), max_bytes)
+        while remaining > 0:
+            chunk = self.rfile.read(min(65536, remaining))
+            if not chunk:
+                break
+            remaining -= len(chunk)
+
+    def _auth_gate(self, path, query):
+        """True when the request may proceed; otherwise sends the auth response."""
+        expected = auth_token(self.server.data_dir)
+        if not expected:
+            return True
+        supplied = self._supplied_token(query)
+        if token_matches(expected, supplied):
+            if path in ("/", "/remote") and (query.get("token") or [""])[0] == supplied:
+                self.send_response(302)
+                self.send_header("Location", path)
+                self.send_header("Set-Cookie", cookie_header(supplied))
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return False
+            return True
+        if self.command == "POST":
+            self._discard_body()
+        if path in ("/", "/remote"):
+            self.reply(401, "text/html; charset=utf-8", login_page(path).encode("utf-8"))
+        else:
+            self.reply_json(
+                401, {"ok": False, "error": "Unauthorized. Enter the dashboard token."}
+            )
+        return False
 
     def read_json(self):
         """Read a JSON object body. Returns (body, (status, error) or None)."""
@@ -1469,10 +1796,22 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         url = urlparse(self.path)
         path = url.path
+        query = parse_qs(url.query)
         try:
+            if path == "/api/health":
+                self.reply_json(200, {"ok": True, "app": "gpt-live-dashboard"})
+                return
+            if not self._auth_gate(path, query):
+                return
             if path == "/":
                 page = (HERE / "index.html").read_bytes()
                 self.reply(200, "text/html; charset=utf-8", page)
+            elif path == "/remote":
+                remote = HERE / "remote.html"
+                if remote.is_file():
+                    self.reply(200, "text/html; charset=utf-8", remote.read_bytes())
+                else:
+                    self.reply(404, "text/plain", b"Remote page not found")
             elif path == "/stream":
                 want = (parse_qs(url.query).get("run") or ["latest"])[0]
                 try:
@@ -1499,6 +1838,20 @@ class Handler(BaseHTTPRequestHandler):
                     self.reply(200, "audio/wav", preview.read_bytes())
                 else:
                     self.reply_json(404, {"ok": False, "error": "No voice preview yet."})
+            elif path == "/api/audio":
+                run_id = (query.get("run") or [""])[0]
+                filename = (query.get("file") or [""])[0]
+                try:
+                    target = run_audio_path(self.server, run_id, filename)
+                except FileNotFoundError as exc:
+                    self.reply_json(404, {"ok": False, "error": str(exc)})
+                except ValueError as exc:
+                    self.reply_json(400, {"ok": False, "error": str(exc)})
+                else:
+                    self.reply(200, "audio/wav", target.read_bytes())
+            elif path == "/api/remote/replies":
+                want = (query.get("run") or ["latest"])[0]
+                self.reply_json(200, run_replies(self.server, want))
             elif path.startswith("/api/"):
                 self.reply_json(404, {"ok": False, "error": "Not found."})
             else:
@@ -1514,10 +1867,39 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         url = urlparse(self.path)
         path = url.path
+        query = parse_qs(url.query)
         server = self.server
+        if path == "/api/auth":
+            body, bad = self.read_json()
+            if bad:
+                self.reply_json(bad[0], bad[1])
+                return
+            expected = auth_token(server.data_dir)
+            if not expected:
+                self.reply_json(200, {"ok": True, "auth_required": False})
+                return
+            supplied = body.get("token")
+            if isinstance(supplied, str) and token_matches(expected, supplied.strip()):
+                self.reply_json(
+                    200,
+                    {"ok": True, "auth_required": True},
+                    headers=[("Set-Cookie", cookie_header(supplied.strip()))],
+                )
+            else:
+                self.reply_json(401, {"ok": False, "error": "That token was not accepted."})
+            return
+        if not self._auth_gate(path, query):
+            return
         if path == "/api/voices":
             try:
-                status, payload = self._post_voice(server, parse_qs(url.query))
+                status, payload = self._post_voice(server, query)
+            except Exception as exc:
+                status, payload = 500, {"ok": False, "error": f"Server error: {exc}"}
+            self.reply_json(status, payload)
+            return
+        if path == "/api/remote/voice":
+            try:
+                status, payload = self._post_remote_voice(server, query)
             except Exception as exc:
                 status, payload = 500, {"ok": False, "error": f"Server error: {exc}"}
             self.reply_json(status, payload)
@@ -1552,6 +1934,90 @@ class Handler(BaseHTTPRequestHandler):
             self.reply_json(status, payload)
         except (BrokenPipeError, ConnectionError):
             pass
+
+    def _post_remote_voice(self, server, query):
+        """Decode a remote microphone recording, transcribe it and ask the live run."""
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return 400, {"ok": False, "error": "Invalid Content-Length."}
+        if length <= 0:
+            return 400, {"ok": False, "error": "Upload a microphone recording."}
+        if length > MAX_REMOTE_AUDIO:
+            return 413, {"ok": False, "error": "Recording is too large (12 MB maximum)."}
+        # Consume the upload before any early return so the client gets clean JSON.
+        raw = self.rfile.read(length)
+        if len(raw) != length:
+            return 400, {"ok": False, "error": "Upload was truncated."}
+        try:
+            run = live_run_for_question(server, (query.get("run") or [""])[0] or None)
+        except LookupError as exc:
+            return 400, {"ok": False, "error": str(exc)}
+        except RuntimeError as exc:
+            return 409, {"ok": False, "error": str(exc)}
+        content_type = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        suffix = AUDIO_SUFFIXES.get(content_type, ".webm")
+        folder = Path(server.data_dir) / REMOTE_DIR_NAME
+        folder.mkdir(parents=True, exist_ok=True)
+        stamp = time.time_ns()
+        source = folder / f"input-{stamp}{suffix}"
+        wav = folder / f"input-{stamp}-16k.wav"
+        try:
+            source.write_bytes(raw)
+            try:
+                convert_to_wav(source, wav)
+            except ValueError as exc:
+                return 400, {"ok": False, "error": str(exc)}
+            except RuntimeError as exc:
+                return 503, {"ok": False, "error": str(exc)}
+            duration = wav_duration(wav)
+            if duration < MIN_REMOTE_SECONDS:
+                return 400, {
+                    "ok": False,
+                    "error": "Recording is too short. Tap to start, speak, then tap again.",
+                }
+            if duration > MAX_REMOTE_SECONDS:
+                return 413, {"ok": False, "error": "Keep recordings to 60 seconds or less."}
+            try:
+                answer = server.preview.transcribe(wav)
+            except Exception as exc:
+                return 502, {"ok": False, "error": f"Speech recognition failed: {exc}"}
+            text = " ".join(str(answer.get("text") or "").split())
+            if not text:
+                return 422, {
+                    "ok": False,
+                    "error": "I couldn't hear any speech in that recording. Try again.",
+                }
+            if len(text) > MAX_ASK:
+                return 413, {
+                    "ok": False,
+                    "error": "Transcript is longer than 1000 characters. Keep recordings shorter.",
+                }
+            written = append_control(
+                run["path"].parent,
+                {
+                    "type": "ask",
+                    "text": text,
+                    "from": "remote",
+                    "at": round(time.time(), 3),
+                },
+            )
+            if not written:
+                return 500, {"ok": False, "error": "Could not write to the run's control file."}
+            return 200, {
+                "ok": True,
+                "run": run["id"],
+                "text": text,
+                "duration": round(duration, 2),
+                "stt_seconds": answer.get("seconds"),
+                "stt_model": answer.get("model"),
+            }
+        finally:
+            for temp_path in (source, wav):
+                try:
+                    temp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
     def _post_voice(self, server, query):
         """Store an uploaded Chatterbox reference clip (raw WAV body)."""

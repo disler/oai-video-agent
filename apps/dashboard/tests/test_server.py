@@ -841,6 +841,8 @@ class ApiTestCase(unittest.TestCase):
                 "TTS_VOICE": "",
                 "TTS_SPEED": "",
                 "PIPER_CLI": "",
+                "DASHBOARD_TOKEN": "",
+                "WHISPER_MODEL": "",
             },
         )
         env.start()
@@ -1987,6 +1989,365 @@ class TtsApiTests(ApiTestCase):
                 service.synthesize(text="x" * 301, engine="kokoro")
         service.close()
         self.assertIsNone(service.proc)
+
+
+class AuthTests(ApiTestCase):
+    def raw_request(self, path, method="GET", data=None, headers=None):
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *args, **kwargs):
+                return None
+
+        opener = urllib.request.build_opener(NoRedirect)
+        request = urllib.request.Request(
+            self.url + path, data=data, method=method, headers=dict(headers or {})
+        )
+        try:
+            with opener.open(request, timeout=10) as response:
+                return response.status, response.headers, response.read()
+        except urllib.error.HTTPError as exc:
+            with exc:
+                return exc.code, exc.headers, exc.read()
+
+    def test_health_is_open_but_token_gates_the_rest(self):
+        status, body = self.get_json("/api/health")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["ok"], True)
+        self.assertEqual(body["app"], "gpt-live-dashboard")
+        with mock.patch.dict(os.environ, {"DASHBOARD_TOKEN": "s3cret"}):
+            status, body = self.get_json("/api/health")
+            self.assertEqual(status, 200)
+            status, raw = self.get_raw("/api/state")
+            self.assertEqual(status, 401)
+            self.assertIn("Unauthorized", json.loads(raw)["error"])
+            for page in ("/", "/remote"):
+                status, raw = self.get_raw(page)
+                self.assertEqual(status, 401)
+                self.assertIn(b"Unlock screen agent", raw)
+                self.assertIn(b'id="token"', raw)
+                self.assertIn(b"/api/auth", raw)
+                self.assertNotIn(b"https://", raw)
+            status, _, raw = self.raw_request(
+                "/api/state", headers={"Authorization": "Bearer s3cret"}
+            )
+            self.assertEqual(status, 200)
+            self.assertIs(json.loads(raw)["ok"], True)
+            status, _, raw = self.raw_request("/api/state", headers={"X-Dashboard-Token": "s3cret"})
+            self.assertEqual(status, 200)
+            status, _, raw = self.raw_request("/api/state?token=s3cret")
+            self.assertEqual(status, 200)
+            status, body = self.get_json("/api/state?token=wrong")
+            self.assertEqual(status, 401)
+            # POST auth sets the HttpOnly cookie.
+            status, headers, raw = self.raw_request(
+                "/api/auth",
+                method="POST",
+                data=json.dumps({"token": "wrong"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+            )
+            self.assertEqual(status, 401)
+            status, headers, raw = self.raw_request(
+                "/api/auth",
+                method="POST",
+                data=json.dumps({"token": "s3cret"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+            )
+            self.assertEqual(status, 200)
+            cookie = headers.get("Set-Cookie") or ""
+            self.assertIn("gpt_live_token=s3cret", cookie)
+            self.assertIn("HttpOnly", cookie)
+            self.assertIn("SameSite=Lax", cookie)
+            status, _, raw = self.raw_request(
+                "/api/state", headers={"Cookie": "gpt_live_token=s3cret"}
+            )
+            self.assertEqual(status, 200)
+            # Visiting a page with ?token= sets the cookie and strips the token.
+            for page in ("/", "/remote"):
+                status, headers, raw = self.raw_request(page + "?token=s3cret")
+                self.assertEqual(status, 302)
+                self.assertEqual(headers.get("Location"), page)
+                self.assertIn("gpt_live_token=s3cret", headers.get("Set-Cookie") or "")
+            status, headers, raw = self.raw_request(
+                "/remote", headers={"Cookie": "gpt_live_token=s3cret"}
+            )
+            self.assertEqual(status, 200)
+            self.assertIn(b"Remote voice", raw)
+            # Write paths are gated before reading bodies.
+            status, raw = self.post_raw("/api/settings", b"{}")
+            self.assertEqual(status, 401)
+            status, raw = self.post_raw("/api/tts/preview", b"{}")
+            self.assertEqual(status, 401)
+            status, raw = self.post_raw("/api/remote/voice?run=latest", b"x")
+            self.assertEqual(status, 401)
+
+    def test_token_file_and_env_precedence(self):
+        token_path = self.data / "dashboard-token.txt"
+        token_path.parent.mkdir(parents=True, exist_ok=True)
+        token_path.write_text("file-token\n", encoding="utf-8")
+        with mock.patch.dict(os.environ, {"DASHBOARD_TOKEN": ""}):
+            self.assertEqual(dashboard_server.auth_token(self.data), "file-token")
+            status, _, raw = self.raw_request(
+                "/api/state", headers={"Authorization": "Bearer file-token"}
+            )
+            self.assertEqual(status, 200)
+            status, _, raw = self.raw_request("/api/state")
+            self.assertEqual(status, 401)
+        with mock.patch.dict(os.environ, {"DASHBOARD_TOKEN": "env-token"}):
+            self.assertEqual(dashboard_server.auth_token(self.data), "env-token")
+            status, _, raw = self.raw_request(
+                "/api/state", headers={"Authorization": "Bearer env-token"}
+            )
+            self.assertEqual(status, 200)
+            status, _, raw = self.raw_request(
+                "/api/state", headers={"Authorization": "Bearer file-token"}
+            )
+            self.assertEqual(status, 401)
+        # Auth disabled again when neither env nor file is present.
+        token_path.unlink()
+        status, body = self.get_json("/api/state")
+        self.assertEqual(status, 200)
+
+    def test_auth_endpoint_reports_disabled_when_no_token(self):
+        status, body = self.post("/api/auth", {"token": "anything"})
+        self.assertEqual(status, 200)
+        self.assertEqual(body, {"ok": True, "auth_required": False})
+        self.assertEqual(dashboard_server.cookie_header("t"), "gpt_live_token=t; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000")
+
+
+class RemoteVoiceTests(ApiTestCase):
+    class FakeSpeech:
+        def __init__(self, text="what is on the screen", error=None):
+            self.text = text
+            self.error = error
+            self.calls = []
+
+        def close(self):
+            pass
+
+        def transcribe(self, path, model=None):
+            self.calls.append((str(path), model))
+            if self.error:
+                raise self.error
+            return {"text": self.text, "model": model or "base", "seconds": 0.25}
+
+    def post_bytes(self, path, data, content_type="audio/webm;codecs=opus", headers=None):
+        request = urllib.request.Request(
+            self.url + path,
+            data=data,
+            method="POST",
+            headers={"Content-Type": content_type, **(headers or {})},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=10) as response:
+                return response.status, json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            with exc:
+                return exc.code, json.loads(exc.read().decode("utf-8"))
+
+    def live_run(self, run_id="20260101-000001"):
+        self.make_run(run_id, {"t": 0, "event": "session.started", "model": "auto/best-free"})
+        return run_id
+
+    def patch_convert(self, seconds=1.0):
+        def convert(source, target, timeout=60):
+            Path(target).write_bytes(make_wav(seconds, rate=16000))
+            return Path(target)
+
+        return mock.patch.object(dashboard_server, "convert_to_wav", side_effect=convert)
+
+    def test_voice_upload_transcribes_and_asks_the_live_run(self):
+        run_id = self.live_run()
+        fake = self.FakeSpeech("  What is   on the screen?  ")
+        self.server.preview = fake
+        with self.patch_convert(1.0):
+            status, body = self.post_bytes("/api/remote/voice?run=" + run_id, b"fake-webm-audio")
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["ok"], True)
+        self.assertEqual(body["text"], "What is on the screen?")
+        self.assertEqual(body["run"], run_id)
+        self.assertEqual(body["duration"], 1.0)
+        self.assertEqual(body["stt_seconds"], 0.25)
+        self.assertEqual(body["stt_model"], "base")
+        self.assertEqual(len(fake.calls), 1)
+        self.assertTrue(fake.calls[0][0].endswith("-16k.wav"))
+        control = self.runs / run_id / "control.jsonl"
+        line = json.loads(control.read_text(encoding="utf-8").strip())
+        self.assertEqual(line["type"], "ask")
+        self.assertEqual(line["text"], "What is on the screen?")
+        self.assertEqual(line["from"], "remote")
+        self.assertEqual(list((self.data / "remote").glob("*")), [])
+
+    def test_voice_upload_requires_a_live_run(self):
+        fake = self.FakeSpeech("hello")
+        self.server.preview = fake
+        with self.patch_convert(1.0):
+            status, body = self.post_bytes("/api/remote/voice", b"audio")
+            self.assertEqual(status, 400)
+            self.assertIn("No run yet", body["error"])
+            # Stopped run.
+            self.make_run("20260101-000002", {"t": 0, "event": "session.started"}, {"t": 3, "event": "stopped"})
+            status, body = self.post_bytes("/api/remote/voice", b"audio")
+            self.assertEqual(status, 409)
+            self.assertIn("No live session", body["error"])
+            # Old run with no running dashboard process.
+            self.make_run("20260101-000003", {"t": 0, "event": "session.started"}, age=120)
+            status, body = self.post_bytes("/api/remote/voice", b"audio")
+            self.assertEqual(status, 409)
+
+    def test_voice_upload_validation_and_errors(self):
+        run_id = self.live_run()
+        self.server.preview = self.FakeSpeech("hello")
+        with self.patch_convert(1.0):
+            status, body = self.post_bytes("/api/remote/voice?run=" + run_id, b"")
+            self.assertEqual(status, 400)
+            self.assertIn("Upload a microphone recording", body["error"])
+        request = urllib.request.Request(
+            f"{self.url}/api/remote/voice?run={run_id}",
+            data=b"",
+            method="POST",
+            headers={"Content-Length": str(dashboard_server.MAX_REMOTE_AUDIO + 1)},
+        )
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(request, timeout=5)
+        caught.exception.close()
+        self.assertEqual(caught.exception.code, 413)
+        with mock.patch.object(
+            dashboard_server, "convert_to_wav", side_effect=ValueError("bad audio")
+        ):
+            status, body = self.post_bytes("/api/remote/voice?run=" + run_id, b"audio")
+            self.assertEqual(status, 400)
+            self.assertIn("bad audio", body["error"])
+        with mock.patch.object(
+            dashboard_server, "convert_to_wav", side_effect=RuntimeError("ffmpeg missing")
+        ):
+            status, body = self.post_bytes("/api/remote/voice?run=" + run_id, b"audio")
+            self.assertEqual(status, 503)
+            self.assertIn("ffmpeg missing", body["error"])
+        with self.patch_convert(0.1):
+            status, body = self.post_bytes("/api/remote/voice?run=" + run_id, b"audio")
+            self.assertEqual(status, 400)
+            self.assertIn("too short", body["error"])
+        with self.patch_convert(1.0), mock.patch.object(
+            dashboard_server, "wav_duration", return_value=61.0
+        ):
+            status, body = self.post_bytes("/api/remote/voice?run=" + run_id, b"audio")
+            self.assertEqual(status, 413)
+            self.assertIn("60 seconds", body["error"])
+        self.server.preview = self.FakeSpeech(error=RuntimeError("stt down"))
+        with self.patch_convert(1.0):
+            status, body = self.post_bytes("/api/remote/voice?run=" + run_id, b"audio")
+            self.assertEqual(status, 502)
+            self.assertIn("stt down", body["error"])
+        self.server.preview = self.FakeSpeech("   ")
+        with self.patch_convert(1.0):
+            status, body = self.post_bytes("/api/remote/voice?run=" + run_id, b"audio")
+            self.assertEqual(status, 422)
+            self.assertIn("couldn't hear", body["error"])
+        self.server.preview = self.FakeSpeech("word " * 250)
+        with self.patch_convert(1.0):
+            status, body = self.post_bytes("/api/remote/voice?run=" + run_id, b"audio")
+            self.assertEqual(status, 413)
+            self.assertIn("1000 characters", body["error"])
+        self.assertFalse((self.runs / run_id / "control.jsonl").exists())
+
+    def test_remote_replies_and_audio_serving(self):
+        run_id = "20260101-000010"
+        events = [
+            {"t": 0, "event": "session.started", "model": "auto/best-free"},
+            {"t": 2.0, "event": "reply", "text": "First answer.", "audio_file": "speech-1.wav", "tts_engine": "chatterbox", "tts_voice": "nova", "audio_samples": 100},
+            {"t": 3.0, "event": "stats", "frames": 1, "samples": 100},
+            {"t": 4.0, "event": "reply", "text": "No audio reply.", "audio_file": "speech-2.wav"},
+        ]
+        self.make_run(run_id, *events)
+        raw_audio = make_wav(0.5, rate=24000)
+        (self.runs / run_id / "speech-1.wav").write_bytes(raw_audio)
+        status, body = self.get_json(f"/api/remote/replies?run={run_id}")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["run"], run_id)
+        self.assertEqual(len(body["replies"]), 2)
+        first, second = body["replies"]
+        self.assertEqual(first["text"], "First answer.")
+        self.assertEqual(first["tts_engine"], "chatterbox")
+        self.assertEqual(first["tts_voice"], "nova")
+        self.assertIn(f"/api/audio?run={run_id}&file=speech-1.wav&v=", first["audio_url"])
+        self.assertIsNone(second["audio_url"])
+        status, served = self.get_raw(first["audio_url"])
+        self.assertEqual(status, 200)
+        self.assertEqual(served, raw_audio)
+        for path, expected in (
+            (f"/api/audio?run={run_id}&file=../events.jsonl", 400),
+            (f"/api/audio?run={run_id}&file=notes.md", 400),
+            (f"/api/audio?run={run_id}&file=speech-9.wav", 404),
+            ("/api/audio?run=unknown&file=speech-1.wav", 404),
+        ):
+            with self.subTest(path=path):
+                status, body = self.get_json(path)
+                self.assertEqual(status, expected)
+        status, body = self.get_json("/api/remote/replies")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["run"], run_id)
+        status, body = self.get_json("/api/remote/replies?run=unknown")
+        self.assertEqual(body["run"], run_id)
+
+    def test_remote_replies_with_no_runs(self):
+        status, body = self.get_json("/api/remote/replies")
+        self.assertEqual(status, 200)
+        self.assertEqual(body, {"ok": True, "run": None, "replies": []})
+
+    def test_preview_service_transcribe_round_trip(self):
+        fake_screen = self.temp / "stt-screen"
+        fake_screen.mkdir()
+        (fake_screen / "tts_cli.py").write_text(
+            "import json, sys\n"
+            "for line in sys.stdin:\n"
+            "    req = json.loads(line)\n"
+            "    if req.get('cmd') == 'transcribe':\n"
+            "        print(json.dumps({'ok': True, 'text': 'hello from whisper', 'model': req.get('model'), 'seconds': 0.42}), flush=True)\n"
+            "    else:\n"
+            "        print(json.dumps({'ok': False, 'error': 'unexpected'}), flush=True)\n",
+            encoding="utf-8",
+        )
+        source = self.temp / "clip.wav"
+        source.write_bytes(b"RIFF")
+        fake_server = types.SimpleNamespace(
+            screen_agent=fake_screen,
+            data_dir=self.temp / "stt-data",
+            popen=subprocess.Popen,
+        )
+        service = dashboard_server.TtsPreviewService(fake_server)
+        self.addCleanup(service.close)
+        with mock.patch.object(dashboard_server, "agent_python", return_value=[sys.executable]):
+            result = service.transcribe(source, "base")
+        self.assertEqual(result, {"text": "hello from whisper", "model": "base", "seconds": 0.42})
+
+    def test_remote_page_is_self_contained_and_has_voice_controls(self):
+        import base64
+        import re
+
+        page = (HERE.parent / "remote.html").read_text(encoding="utf-8")
+        for needed in (
+            "getUserMedia",
+            "MediaRecorder",
+            "AudioContext",
+            "/api/remote/voice?run=",
+            "/api/remote/replies?run=",
+            '"/api/auth"',
+            'id="talkBtn"',
+            'id="startBtn"',
+            'id="stopBtn"',
+            'id="chat"',
+            'id="authOverlay"',
+            'href="/"',
+            "Tap to speak",
+        ):
+            with self.subTest(needed=needed):
+                self.assertIn(needed, page)
+        for remote in ("http://", "https://", "//cdn", "@import"):
+            self.assertNotIn(remote, page.replace("http://www.w3.org", ""))
+        icon = (HERE.parent / "icon.svg").read_bytes().replace(b"\r\n", b"\n")
+        found = re.findall(r'(?:href|src)="data:image/svg\+xml;base64,([^"]+)"', page)
+        self.assertEqual(len(found), 2)
+        for data in found:
+            self.assertEqual(base64.b64decode(data).replace(b"\r\n", b"\n"), icon)
 
 
 class ControlPageTests(unittest.TestCase):

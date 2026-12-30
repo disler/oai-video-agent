@@ -116,6 +116,26 @@ def cmd_say(args) -> int:
     return 0
 
 
+def cmd_transcribe(args) -> int:
+    source = Path(args.path)
+    if not source.is_file():
+        raise FileNotFoundError(f"Audio file not found: {source}")
+    started = time.perf_counter()
+    text = local_speech.transcribe_file(source, args.model or None)
+    payload = {
+        "ok": True,
+        "path": str(source),
+        "text": text,
+        "model": args.model or os.environ.get("WHISPER_MODEL", "base"),
+        "seconds": round(time.perf_counter() - started, 3),
+    }
+    if args.json:
+        print(json.dumps(payload))
+    else:
+        print(text)
+    return 0
+
+
 def cmd_voices(args) -> int:
     voices = local_speech.list_voices(args.engine)
     if args.json:
@@ -239,6 +259,21 @@ def serve() -> int:
             elif command == "warmup":
                 info = local_speech.warmup(request.get("engine"))
                 respond({"ok": True, **info})
+            elif command == "transcribe":
+                source = request.get("path")
+                if not isinstance(source, str) or not Path(source).is_file():
+                    raise ValueError("path must be an existing audio file")
+                model = request.get("model") or os.environ.get("WHISPER_MODEL", "base")
+                started = time.perf_counter()
+                text = local_speech.transcribe_file(Path(source), model)
+                respond(
+                    {
+                        "ok": True,
+                        "text": text,
+                        "model": model,
+                        "seconds": round(time.perf_counter() - started, 3),
+                    }
+                )
             elif command == "synthesize":
                 text = request.get("text")
                 output = request.get("output")
@@ -277,6 +312,12 @@ def main(argv=None) -> int:
     p.add_argument("--engine", default="auto")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_voices)
+
+    p = sub.add_parser("transcribe", help="transcribe an audio file locally with Whisper")
+    p.add_argument("path")
+    p.add_argument("--model", default=None)
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_transcribe)
 
     p = sub.add_parser("say", help="synthesize text to a WAV file")
     p.add_argument("text")

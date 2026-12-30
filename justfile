@@ -8,6 +8,9 @@ mod agent 'just/agent'
 # Watch a session in the dashboard and control it from the browser
 mod dash 'just/dash'
 
+# Control and talk to the agent from your phone or laptop (token, Tailscale/Cloudflare hints)
+mod remote 'just/remote'
+
 # Deploy and run on a second Mac over SSH (MINI_HOST)
 mod mini 'just/mini'
 

@@ -70,7 +70,8 @@ def read_state() -> dict:
 def healthy(url: str, timeout: float = 1.2, attempts: int = 1) -> bool:
     if not isinstance(url, str) or not url.startswith("http://127.0.0.1"):
         return False
-    target = url.rstrip("/") + "/api/state"
+    # /api/health stays open when DASHBOARD_TOKEN protects the rest of the API.
+    target = url.rstrip("/") + "/api/health"
     for attempt in range(max(1, attempts)):
         try:
             with urllib.request.urlopen(target, timeout=timeout) as response:

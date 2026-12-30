@@ -135,6 +135,8 @@ just speech tts "Hello" out.wav     # ElevenLabs when ELEVENLABS_API_KEY is set,
 
 The dashboard's **Preview voice** uses `POST /api/tts/preview`. The server keeps one persistent `apps/screen-agent/tts_cli.py serve` process alive in the screen-agent venv; it reads JSON lines on stdin and writes JSON lines on stdout (library output goes to `.data/tts-preview.log`). Inside that process, `local_speech` reuses its own persistent Chatterbox worker (`tts_worker.py --engine chatterbox` in `.tts-venv`) or the in-process Kokoro/SAPI engines. The model therefore loads once per dashboard process and later previews are warm.
 
+The same `tts_cli.py serve` worker also handles `{"cmd":"transcribe","path":…,"model":…}` for the **remote voice console** (`/remote`): `local_speech.transcribe_file` runs Whisper in the agent venv, so microphone clips uploaded from a MacBook or phone are transcribed locally on the PC without any paid STT key. See [remote-access.md](remote-access.md).
+
 Request/response shapes are documented in [apps/dashboard/README.md](../apps/dashboard/README.md#http-api). Notes:
 
 - Previews write to `.data/preview/voice-preview.wav` through a temporary file, so a failed preview never clobbers the previous good clip.
