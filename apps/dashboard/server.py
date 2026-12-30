@@ -12,9 +12,12 @@ anything to a third party, and the server binds 127.0.0.1 only.
 """
 
 import argparse
+import atexit
+import io
 import json
 import math
 import os
+import queue
 import re
 import shutil
 import signal
@@ -25,6 +28,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import wave
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -41,6 +45,7 @@ LOG = "events.jsonl"
 CONTROL = "control.jsonl"
 SETTINGS_NAME = "settings.json"
 SESSION_LOG_NAME = "dashboard-session.log"
+STATE_NAME = "dashboard.json"
 STALL = 15  # seconds without the 5 second stats event before a run counts as stalled
 STALL_OLD = 300  # the same for runs recorded before the stats event
 
@@ -57,6 +62,9 @@ SETTINGS_DEFAULTS = {
     "voice": True,
     "fps": 2,
     "standby": 0,
+    "tts_engine": "auto",
+    "tts_voice": "",
+    "tts_speed": 1.0,
 }
 # Environment fallbacks, used when the file does not set the key.
 ENV_SETTINGS = {
@@ -64,8 +72,44 @@ ENV_SETTINGS = {
     "LIVE_MODEL": "live_model",
     "BACKEND_MODEL": "backend_model",
     "AGENT_MODEL": "agent_model",
+    "TTS_ENGINE": "tts_engine",
+    "TTS_VOICE": "tts_voice",
+    "TTS_SPEED": "tts_speed",
 }
 KNOWN_SETTINGS = tuple(SETTINGS_DEFAULTS)
+TTS_ENGINES = ("auto", "chatterbox", "kokoro", "piper", "sapi")
+VOICE_ENGINES = ("chatterbox", "kokoro", "piper", "sapi")
+MAX_VOICE_BYTES = 25 * 1024 * 1024
+VOICE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.-]{0,48}$")
+PREVIEW_TEXT = (
+    "Hi, this is your screen agent. I can watch your screen, answer out loud, "
+    "and run agents for you."
+)
+# Keep in sync with apps/screen-agent/local_speech.py (KOKORO_VOICES).
+KOKORO_VOICES = (
+    "af_alloy", "af_aoede", "af_bella", "af_heart", "af_jessica", "af_kore",
+    "af_nicole", "af_nova", "af_river", "af_sarah", "af_sky",
+    "am_adam", "am_echo", "am_eric", "am_fenrir", "am_liam", "am_michael",
+    "am_onyx", "am_puck", "am_santa",
+    "bf_alice", "bf_emma", "bf_isabella", "bf_lily",
+    "bm_daniel", "bm_fable", "bm_george", "bm_lewis",
+    "ef_dora", "em_alex", "em_santa", "ff_siwis",
+    "hf_alpha", "hf_beta", "hm_omega", "hm_psi",
+    "if_sara", "im_nicola", "jf_alpha", "jf_gongitsune", "jf_nezumi",
+    "jf_tebukuro", "jm_kumo", "pf_dora", "pm_alex", "pm_santa",
+    "zf_xiaobei", "zf_xiaoni", "zf_xiaoxiao", "zf_xiaoyi",
+    "zm_yunjian", "zm_yunxi", "zm_yunxia", "zm_yunyang",
+)
+KOKORO_LANGUAGES = {
+    "af": "US English · Female", "am": "US English · Male",
+    "bf": "UK English · Female", "bm": "UK English · Male",
+    "ef": "Spanish · Female", "em": "Spanish · Male",
+    "ff": "French · Female", "hf": "Hindi · Female", "hm": "Hindi · Male",
+    "if": "Italian · Female", "im": "Italian · Male",
+    "jf": "Japanese · Female", "jm": "Japanese · Male",
+    "pf": "Portuguese · Female", "pm": "Portuguese · Male",
+    "zf": "Chinese · Female", "zm": "Chinese · Male",
+}
 
 MODEL_TTL = 60.0  # seconds a model catalog stays fresh in memory
 MODEL_TIMEOUT = 15.0  # seconds to wait for OmniRoute
@@ -214,6 +258,23 @@ def validate_patch(patch):
             if not isinstance(value, bool):
                 raise SettingsError("voice must be true or false.")
             out[key] = value
+        elif key == "tts_engine":
+            if value not in TTS_ENGINES:
+                raise SettingsError(
+                    "tts_engine must be auto, chatterbox, kokoro, piper or sapi."
+                )
+            out[key] = value
+        elif key == "tts_voice":
+            if not isinstance(value, str):
+                raise SettingsError("tts_voice must be a string.")
+            text = value.strip()
+            if len(text) > 200 or any(ord(c) < 32 or ord(c) == 127 for c in text):
+                raise SettingsError(
+                    "tts_voice must be at most 200 characters with no control characters."
+                )
+            out[key] = text
+        elif key == "tts_speed":
+            out[key] = _number("tts_speed", value, 0.5, 2)
     return out
 
 
@@ -404,6 +465,392 @@ def freefall_present():
     except Exception:
         return False
     return False
+
+
+# ---- local TTS voices, uploads and previews ----
+
+
+def agent_python(screen_agent):
+    """Command prefix for the screen-agent venv Python, or None."""
+    agent_dir = Path(screen_agent)
+    venv = agent_dir / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    if venv.is_file():
+        return [str(venv)]
+    uv = shutil.which("uv")
+    if uv:
+        return [uv, "run", "--locked", "python"]
+    return None
+
+
+def tts_availability(server):
+    """Cheap availability check for the dashboard UI (no imports of heavy libs)."""
+    agent = Path(server.screen_agent)
+    data = Path(server.data_dir)
+    cb_python = agent / ".tts-venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    kokoro_dir = data / "models" / "kokoro"
+    piper_cli = os.environ.get("PIPER_CLI") or shutil.which("piper") or shutil.which("piper.exe")
+    return {
+        "chatterbox": cb_python.is_file() and (agent / "tts_worker.py").is_file(),
+        "kokoro": (kokoro_dir / "kokoro-v1.0.onnx").is_file()
+        and (kokoro_dir / "voices-v1.0.bin").is_file(),
+        "piper": bool(piper_cli),
+        "sapi": os.name == "nt"
+        or sys.platform == "darwin"
+        or bool(shutil.which("espeak-ng") or shutil.which("espeak")),
+    }
+
+
+def sapi_voice_names(server):
+    """Installed Windows SAPI voice names, cached on the server for five minutes."""
+    now = time.time()
+    cached = getattr(server, "sapi_voice_cache", None)
+    if cached and now - cached["at"] < 300:
+        return list(cached["names"])
+    names = []
+    if os.name == "nt":
+        exe = shutil.which("powershell.exe") or shutil.which("powershell")
+        if exe:
+            script = (
+                "Add-Type -AssemblyName System.Speech; "
+                "(New-Object System.Speech.Synthesis.SpeechSynthesizer).GetInstalledVoices() | "
+                "ForEach-Object { $_.VoiceInfo.Name }"
+            )
+            try:
+                done = subprocess.run(
+                    [exe, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                    check=False,
+                )
+                if done.returncode == 0:
+                    names = [line.strip() for line in done.stdout.splitlines() if line.strip()]
+            except (OSError, subprocess.SubprocessError):
+                names = []
+    server.sapi_voice_cache = {"at": now, "names": names}
+    return names
+
+
+def _kokoro_voice_entries():
+    return [
+        {
+            "id": voice,
+            "label": f"{voice[3:].replace('_', ' ').title()} · {KOKORO_LANGUAGES.get(voice[:2], voice[:2])}",
+            "group": "Kokoro voices",
+        }
+        for voice in KOKORO_VOICES
+    ]
+
+
+def _chatterbox_file_voices(server):
+    voices = []
+    seen = set()
+    for folder, group in (
+        (Path(server.data_dir) / "voices", "Your voices"),
+        (Path(server.screen_agent) / "voices", "Included voices"),
+    ):
+        if not folder.is_dir():
+            continue
+        for path in sorted(folder.glob("*.wav")):
+            if path.stem in seen:
+                continue
+            seen.add(path.stem)
+            label = path.stem.replace("_", " ").replace("-", " ").title()
+            voices.append({"id": path.stem, "label": label, "group": group})
+    return voices
+
+
+def voices_payload(server, engine=None):
+    """Voice choices for one engine (or every engine for ``auto``)."""
+    choice = str(engine or "auto").strip().lower()
+    if choice not in TTS_ENGINES:
+        choice = "auto"
+    voices = []
+    if choice in ("auto", "chatterbox"):
+        voices.append({"id": "", "label": "Built-in Turbo voice", "group": "Chatterbox Turbo"})
+        voices.extend(_chatterbox_file_voices(server))
+    if choice in ("auto", "kokoro"):
+        voices.extend(_kokoro_voice_entries())
+    if choice == "piper":
+        piper_dir = Path(server.data_dir) / "models" / "piper"
+        if piper_dir.is_dir():
+            for path in sorted(piper_dir.glob("*.onnx")):
+                voices.append({"id": path.name, "label": path.stem, "group": "Piper voices"})
+    if choice == "sapi":
+        voices.append({"id": "", "label": "System default voice", "group": "Windows SAPI"})
+        voices.extend(
+            {"id": name, "label": name, "group": "Windows SAPI"}
+            for name in sapi_voice_names(server)
+        )
+    return {
+        "ok": True,
+        "engine": choice,
+        "voices": voices,
+        "available": tts_availability(server),
+    }
+
+
+def voice_stem(name):
+    """Validate a voice file name (without .wav) and return its stem."""
+    text = str(name or "").strip()
+    if text.lower().endswith(".wav"):
+        text = text[:-4]
+    if not VOICE_NAME_RE.match(text) or text.lower() in ("default", "built-in", "builtin"):
+        raise ValueError(
+            "Voice name must be 1-49 letters, digits, spaces, '.', '_' or '-', "
+            "and not 'default'."
+        )
+    return text
+
+
+def inspect_voice_wav(raw):
+    """Validate a reference clip for Chatterbox and return its properties."""
+    if len(raw) < 44 or raw[:4] != b"RIFF" or raw[8:12] != b"WAVE":
+        raise ValueError("Voice file must be a WAV (RIFF/WAVE) file.")
+    try:
+        with wave.open(io.BytesIO(raw), "rb") as audio:
+            channels = audio.getnchannels()
+            width = audio.getsampwidth()
+            rate = audio.getframerate()
+            frames = audio.getnframes()
+    except (wave.Error, EOFError) as exc:
+        raise ValueError(f"Could not read the WAV file: {exc}") from exc
+    if channels not in (1, 2):
+        raise ValueError("Voice file must be mono or stereo.")
+    if width != 2:
+        raise ValueError("Voice file must be 16-bit PCM WAV.")
+    if rate < 8000:
+        raise ValueError("Voice sample rate is too low (need at least 8 kHz).")
+    duration = frames / rate if rate else 0.0
+    if duration < 5.0:
+        raise ValueError("Reference clip must be at least 5 seconds long (Chatterbox needs >5 s).")
+    if duration > 120.0:
+        raise ValueError("Reference clip must be 120 seconds or shorter.")
+    return {"duration": round(duration, 2), "sample_rate": rate, "channels": channels}
+
+
+def save_voice(server, name, raw):
+    """Validate and store an uploaded reference clip under ``<data>/voices``."""
+    stem = voice_stem(name)
+    info = inspect_voice_wav(raw)
+    folder = Path(server.data_dir) / "voices"
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / f"{stem}.wav"
+    fd, temp = tempfile.mkstemp(prefix=".voice.", suffix=".tmp", dir=str(folder))
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(raw)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp, target)
+    except BaseException:
+        try:
+            os.unlink(temp)
+        except OSError:
+            pass
+        raise
+    return {
+        "id": stem,
+        "label": stem.replace("_", " ").replace("-", " ").title(),
+        "group": "Your voices",
+        **info,
+    }
+
+
+class TtsPreviewService:
+    """One persistent ``tts_cli.py serve`` process for voice previews.
+
+    The worker loads Chatterbox/Kokoro once and keeps the models warm, so the
+    first preview after starting the dashboard pays the model load and later
+    previews take a couple of seconds.
+    """
+
+    def __init__(self, server):
+        self.server = server
+        self.lock = threading.RLock()
+        self.proc = None
+        self.messages = None
+        self.last_info = {}
+
+    def _alive(self):
+        return self.proc is not None and self.proc.poll() is None
+
+    def _log_path(self):
+        return Path(self.server.data_dir) / "tts-preview.log"
+
+    def _preview_paths(self):
+        folder = Path(self.server.data_dir) / "preview"
+        folder.mkdir(parents=True, exist_ok=True)
+        return folder, folder / "voice-preview.wav"
+
+    def _start(self):
+        screen_agent = Path(self.server.screen_agent)
+        python = agent_python(screen_agent)
+        if python is None:
+            raise RuntimeError(
+                "No Python found: expected apps/screen-agent/.venv or uv on PATH."
+            )
+        worker = screen_agent / "tts_cli.py"
+        if not worker.is_file():
+            raise RuntimeError(f"Speech CLI not found: {worker}")
+        self._preview_paths()
+        log_path = self._log_path()
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        env = os.environ.copy()
+        env["PYTHONUTF8"] = "1"
+        env["PYTHONUNBUFFERED"] = "1"
+        env.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
+        env.setdefault("TQDM_DISABLE", "1")
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+        with log_path.open("ab", buffering=0) as log:
+            log.write(f"\n--- start {time.strftime('%Y-%m-%d %H:%M:%S')} ---\n".encode())
+            self.proc = self.server.popen(
+                python + [str(worker), "serve"],
+                cwd=str(screen_agent),
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=log,
+                text=True,
+                encoding="utf-8",
+                bufsize=1,
+                env=env,
+                creationflags=flags,
+            )
+        self.messages = queue.Queue()
+        proc, messages = self.proc, self.messages
+
+        def reader():
+            try:
+                for line in proc.stdout:
+                    messages.put(line)
+            except Exception:
+                pass
+            finally:
+                messages.put(None)
+
+        threading.Thread(target=reader, daemon=True, name="tts-preview-reader").start()
+
+    def _kill(self):
+        proc, self.proc = self.proc, None
+        self.messages = None
+        if proc is None:
+            return
+        try:
+            if proc.poll() is None:
+                proc.kill()
+        except OSError:
+            pass
+        for stream in (proc.stdin, proc.stdout):
+            try:
+                if stream is not None:
+                    stream.close()
+            except OSError:
+                pass
+        try:
+            proc.wait(timeout=5)
+        except Exception:
+            pass
+
+    def close(self):
+        with self.lock:
+            self._kill()
+
+    def request(self, payload, timeout=360.0):
+        deadline = time.monotonic() + timeout
+        with self.lock:
+            if not self._alive():
+                self._kill()
+                self._start()
+            proc, messages = self.proc, self.messages
+            try:
+                proc.stdin.write(json.dumps(payload, separators=(",", ":")) + "\n")
+                proc.stdin.flush()
+            except (OSError, ValueError) as exc:
+                self._kill()
+                raise RuntimeError(f"Could not send to the speech worker: {exc}") from exc
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    self._kill()
+                    raise RuntimeError(f"Speech preview timed out after {timeout:.0f} s")
+                try:
+                    line = messages.get(timeout=remaining)
+                except queue.Empty:
+                    self._kill()
+                    raise RuntimeError(f"Speech preview timed out after {timeout:.0f} s") from None
+                if line is None:
+                    detail = ""
+                    try:
+                        lines = [
+                            l for l in self._log_path().read_bytes()[-4096:].decode("utf-8", "replace").splitlines()
+                            if l.strip()
+                        ]
+                        detail = lines[-1][:400] if lines else ""
+                    except OSError:
+                        pass
+                    self._kill()
+                    raise RuntimeError(
+                        "Speech worker exited" + (f": {detail}" if detail else ".")
+                    )
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    answer = json.loads(line)
+                except ValueError:
+                    continue
+                if not answer.get("ok"):
+                    raise RuntimeError(str(answer.get("error") or "Speech preview failed"))
+                return answer
+
+    def synthesize(self, text=None, engine=None, voice=None, speed=None):
+        text = (PREVIEW_TEXT if text is None else str(text)).strip()
+        if not text:
+            raise ValueError("Preview text cannot be empty.")
+        if len(text) > 300:
+            raise ValueError("Preview text must be 300 characters or fewer.")
+        engine = engine if engine in TTS_ENGINES else "auto"
+        voice = "" if voice is None else str(voice).strip()
+        if len(voice) > 200 or any(ord(c) < 32 or ord(c) == 127 for c in voice):
+            raise ValueError("Voice must be at most 200 characters with no control characters.")
+        try:
+            speed_value = max(0.5, min(2.0, float(speed if speed is not None else 1.0)))
+        except (TypeError, ValueError):
+            speed_value = 1.0
+        folder, final = self._preview_paths()
+        temp = folder / f"voice-{time.time_ns()}.wav"
+        payload = {
+            "cmd": "synthesize",
+            "text": text,
+            "output": str(temp),
+            "engine": engine,
+            "voice": voice,
+            "speed": speed_value,
+        }
+        try:
+            answer = self.request(payload, timeout=float(os.environ.get("TTS_PREVIEW_TIMEOUT", "360")))
+            if not temp.is_file() or temp.stat().st_size < 44:
+                raise RuntimeError("Speech worker reported success but wrote no audio.")
+            os.replace(temp, final)
+        finally:
+            try:
+                temp.unlink(missing_ok=True)
+            except OSError:
+                pass
+        self.last_info = dict(answer)
+        return {
+            "ok": True,
+            "url": f"/api/tts/preview.wav?v={int(time.time() * 1000)}",
+            "engine": answer.get("engine"),
+            "voice": answer.get("voice"),
+            "requested_engine": answer.get("requested_engine", engine),
+            "fallback_from": answer.get("fallback_from"),
+            "duration": answer.get("duration"),
+            "gen_seconds": answer.get("gen_seconds"),
+            "load_seconds": answer.get("load_seconds"),
+            "device": answer.get("device"),
+            "text": text,
+        }
 
 
 def _fmt_number(value):
@@ -749,7 +1196,15 @@ class Dashboard(ThreadingHTTPServer):
         self.popen = popen or subprocess.Popen
         self.model_cache = {}  # base_url -> latest catalog probe
         self.model_lock = threading.Lock()
+        self.sapi_voice_cache = None
+        self.preview = TtsPreviewService(self)
         self.session = SessionManager(self)
+
+    def server_close(self):
+        try:
+            self.preview.close()
+        finally:
+            super().server_close()
 
     def runs(self):
         return find_runs(self.roots)
@@ -820,6 +1275,10 @@ def state_payload(server):
         "runs": [run["id"] for run in runs],
         "active_run": active,
         "freefall": {"present": freefall_present()},
+        "tts": {
+            "available": tts_availability(server),
+            "engines": list(TTS_ENGINES),
+        },
     }
 
 
@@ -871,6 +1330,105 @@ def session_log(server):
     except OSError:
         return {"ok": False, "error": "No session log yet."}
     return {"ok": True, "path": SESSION_LOG_NAME, "text": data.decode("utf-8", "replace")}
+
+
+def write_state(data_dir, url, port):
+    """Remember the running server's URL and pid for the desktop launcher."""
+    path = Path(data_dir) / STATE_NAME
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "url": url,
+        "port": port,
+        "pid": os.getpid(),
+        "started_at": round(time.time(), 3),
+    }
+    fd, temp = tempfile.mkstemp(prefix=".dashboard.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp, path)
+    except BaseException:
+        try:
+            os.unlink(temp)
+        except OSError:
+            pass
+        raise
+    return path
+
+
+def clear_state(data_dir):
+    """Remove the state file when it belongs to this process."""
+    path = Path(data_dir) / STATE_NAME
+    try:
+        current = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if current.get("pid") == os.getpid():
+        try:
+            path.unlink()
+        except OSError:
+            pass
+
+
+def _browser_apps():
+    """Chromium-based browser executables that support a frameless app window."""
+    candidates = []
+    if os.name == "nt":
+        for env in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
+            base = os.environ.get(env)
+            if base:
+                candidates += [
+                    Path(base) / "Microsoft" / "Edge" / "Application" / "msedge.exe",
+                    Path(base) / "Google" / "Chrome" / "Application" / "chrome.exe",
+                ]
+        for name in ("msedge", "chrome"):
+            found = shutil.which(name)
+            if found:
+                candidates.append(Path(found))
+    elif sys.platform == "darwin":
+        candidates += [
+            Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+            Path("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"),
+            Path("/Applications/Chromium.app/Contents/MacOS/Chromium"),
+        ]
+    else:
+        for name in ("google-chrome", "chromium", "chromium-browser", "microsoft-edge"):
+            found = shutil.which(name)
+            if found:
+                candidates.append(Path(found))
+    seen = set()
+    for path in candidates:
+        key = str(path)
+        if key not in seen and Path(path).is_file():
+            seen.add(key)
+            yield Path(path)
+
+
+def open_app_window(url):
+    """Open the dashboard in a chromeless app window, falling back to a browser tab."""
+    if os.environ.get("GPT_LIVE_BROWSER_TAB"):
+        webbrowser.open(url)
+        return
+    for exe in _browser_apps():
+        try:
+            flags = 0
+            if os.name == "nt":
+                flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(
+                    subprocess, "CREATE_NEW_PROCESS_GROUP", 0
+                )
+            subprocess.Popen(
+                [str(exe), f"--app={url}", "--window-size=1440,980"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=flags,
+            )
+            return
+        except OSError:
+            continue
+    webbrowser.open(url)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -932,6 +1490,15 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply_json(200, {"ok": True, **info})
             elif path == "/api/session/log":
                 self.reply_json(200, session_log(self.server))
+            elif path == "/api/tts/voices":
+                engine = (parse_qs(url.query).get("engine") or ["auto"])[0]
+                self.reply_json(200, voices_payload(self.server, engine))
+            elif path == "/api/tts/preview.wav":
+                preview = Path(self.server.data_dir) / "preview" / "voice-preview.wav"
+                if preview.is_file():
+                    self.reply(200, "audio/wav", preview.read_bytes())
+                else:
+                    self.reply_json(404, {"ok": False, "error": "No voice preview yet."})
             elif path.startswith("/api/"):
                 self.reply_json(404, {"ok": False, "error": "Not found."})
             else:
@@ -947,11 +1514,20 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         url = urlparse(self.path)
         path = url.path
+        server = self.server
+        if path == "/api/voices":
+            try:
+                status, payload = self._post_voice(server, parse_qs(url.query))
+            except Exception as exc:
+                status, payload = 500, {"ok": False, "error": f"Server error: {exc}"}
+            self.reply_json(status, payload)
+            return
         if path not in (
             "/api/settings",
             "/api/session/start",
             "/api/session/stop",
             "/api/ask",
+            "/api/tts/preview",
         ):
             self.reply_json(404, {"ok": False, "error": "Not found."})
             return
@@ -959,7 +1535,6 @@ class Handler(BaseHTTPRequestHandler):
         if bad:
             self.reply_json(bad[0], bad[1])
             return
-        server = self.server
         try:
             if path == "/api/settings":
                 status, payload = self._post_settings(server, body)
@@ -967,6 +1542,8 @@ class Handler(BaseHTTPRequestHandler):
                 status, payload = server.session.start(body)
             elif path == "/api/session/stop":
                 status, payload = server.session.stop()
+            elif path == "/api/tts/preview":
+                status, payload = self._post_tts_preview(server, body)
             else:
                 status, payload = ask_run(server, body)
         except Exception as exc:
@@ -975,6 +1552,49 @@ class Handler(BaseHTTPRequestHandler):
             self.reply_json(status, payload)
         except (BrokenPipeError, ConnectionError):
             pass
+
+    def _post_voice(self, server, query):
+        """Store an uploaded Chatterbox reference clip (raw WAV body)."""
+        name = (query.get("name") or [self.headers.get("X-Voice-Name") or ""])[0]
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return 400, {"ok": False, "error": "Invalid Content-Length."}
+        if length <= 0:
+            return 400, {"ok": False, "error": "Upload a 16-bit WAV reference clip."}
+        if length > MAX_VOICE_BYTES:
+            return 413, {"ok": False, "error": "Voice file must be 25 MB or smaller."}
+        raw = self.rfile.read(length)
+        if len(raw) != length:
+            return 400, {"ok": False, "error": "Upload was truncated."}
+        try:
+            voice = save_voice(server, name, raw)
+        except ValueError as exc:
+            return 400, {"ok": False, "error": str(exc)}
+        except OSError as exc:
+            return 500, {"ok": False, "error": f"Could not save the voice: {exc}"}
+        return 200, {"ok": True, "voice": voice}
+
+    def _post_tts_preview(self, server, body):
+        settings = server.settings()
+        engine = body.get("engine", settings.get("tts_engine", "auto"))
+        voice = body.get("voice", settings.get("tts_voice", ""))
+        speed = body.get("speed", settings.get("tts_speed", 1.0))
+        text = body.get("text", PREVIEW_TEXT)
+        if not isinstance(engine, str) or engine not in TTS_ENGINES:
+            return 400, {"ok": False, "error": "engine must be auto, chatterbox, kokoro, piper or sapi."}
+        if not isinstance(voice, str):
+            return 400, {"ok": False, "error": "voice must be a string."}
+        if isinstance(speed, bool) or not isinstance(speed, (int, float)) or not (0.5 <= float(speed) <= 2.0):
+            return 400, {"ok": False, "error": "speed must be between 0.5 and 2.0."}
+        if not isinstance(text, str) or not text.strip() or len(text) > 300:
+            return 400, {"ok": False, "error": "text must be 1 to 300 characters."}
+        try:
+            return 200, server.preview.synthesize(text=text, engine=engine, voice=voice, speed=float(speed))
+        except ValueError as exc:
+            return 400, {"ok": False, "error": str(exc)}
+        except Exception as exc:
+            return 502, {"ok": False, "error": str(exc)}
 
     def _post_settings(self, server, body):
         try:
@@ -1121,6 +1741,10 @@ def run_once(argv):
         roots.append(REPLAYS)
     server = serve(args.port, roots, args.backend_model or None, pinned)
     url = f"http://127.0.0.1:{server.server_address[1]}/"
+    try:
+        write_state(server.data_dir, url, server.server_address[1])
+    except OSError:
+        pass
     if folder:
         threading.Thread(
             target=replay,
@@ -1137,7 +1761,7 @@ def run_once(argv):
         print(f"Replaying {name} at {args.speed:g}x.")
     print(f"Dashboard at {url}  (Ctrl+C to stop)", flush=True)
     if not args.no_open:
-        webbrowser.open(url)
+        open_app_window(url)
 
     def stop(*_):
         raise KeyboardInterrupt
@@ -1162,6 +1786,7 @@ def run_once(argv):
     finally:
         server.stopping.set()
         server.server_close()
+        clear_state(server.data_dir)
         if folder:
             shutil.rmtree(folder, ignore_errors=True)  # only this replay's copy
     return server.server_address[1], restart.is_set()

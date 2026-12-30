@@ -750,6 +750,9 @@ class Fold:
                 "target": config.get("target"),
                 "provider": config.get("provider"),
                 "local_loop": local_loop,
+                "tts_engine": config.get("tts_engine"),
+                "tts_voice": config.get("tts_voice"),
+                "tts_speed": config.get("tts_speed"),
                 "tools": config.get("tools") or [],
                 "definitions": definitions(config),
                 "has_config": any(

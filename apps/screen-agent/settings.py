@@ -32,6 +32,9 @@ DEFAULTS = {
     "voice": True,
     "fps": 2,
     "standby": 0,
+    "tts_engine": "auto",
+    "tts_voice": "",
+    "tts_speed": 1.0,
 }
 
 ENV_KEYS = {
@@ -39,7 +42,12 @@ ENV_KEYS = {
     "live_model": "LIVE_MODEL",
     "backend_model": "BACKEND_MODEL",
     "agent_model": "AGENT_MODEL",
+    "tts_engine": "TTS_ENGINE",
+    "tts_voice": "TTS_VOICE",
+    "tts_speed": "TTS_SPEED",
 }
+
+TTS_ENGINES = ("auto", "chatterbox", "kokoro", "piper", "sapi")
 
 
 def load_dotenv(path: Path | None = None) -> None:
@@ -117,6 +125,17 @@ def load_settings(path: Path | str | None = None) -> dict:
     except (TypeError, ValueError):
         values["standby"] = DEFAULTS["standby"]
     values["voice"] = bool(values["voice"])
+    if values.get("tts_engine") not in TTS_ENGINES:
+        values["tts_engine"] = DEFAULTS["tts_engine"]
+    if not isinstance(values.get("tts_voice"), str):
+        values["tts_voice"] = ""
+    values["tts_voice"] = "".join(
+        ch for ch in values["tts_voice"] if ord(ch) >= 32 and ord(ch) != 127
+    ).strip()[:200]
+    try:
+        values["tts_speed"] = max(0.5, min(2.0, float(values["tts_speed"])))
+    except (TypeError, ValueError):
+        values["tts_speed"] = DEFAULTS["tts_speed"]
     return values
 
 

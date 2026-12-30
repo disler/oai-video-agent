@@ -11,10 +11,13 @@ The upstream GPT-Live WebRTC path is still in the tree and unchanged for
 macOS/Linux. On Windows, or whenever `provider` is `omniroute`, the app picks a
 separate local loop instead. See also:
 
-- [`apps/dashboard/README.md`](../apps/dashboard/README.md) — dashboard panels, Control panel and HTTP API
+- [`apps/dashboard/README.md`](../apps/dashboard/README.md) — dashboard panels, Command deck, desktop launcher and HTTP API
+- [`docs/tts-engines.md`](tts-engines.md) — local TTS research, benchmarks, Chatterbox Turbo / Kokoro / Piper / SAPI setup and voices
 - [`apps/steer/README-windows.md`](../apps/steer/README-windows.md) — Windows desktop helper
 - [`docs/upstream-workflow.md`](upstream-workflow.md) — keeping this branch rebased on upstream
 - [`docs/skydive-alternatives-review.md`](skydive-alternatives-review.md) — how Freefall, LocalDive, Windows-MCP and others compare
+
+![GPT-Live Screen Agent dashboard: sidebar, top bar with state orb, Command deck with models and voice controls, timeline and panels](images/dashboard.png)
 
 ---
 
@@ -26,9 +29,9 @@ separate local loop instead. See also:
 | Backend model | Separate Responses-API model (`gpt-6.3-astra`) | Same local-loop model handles vision, chat and tool calls |
 | Agent mode | `herdr` panes (macOS) | `pi` processes are the default (`--agents pi` on `agent.py`, and `pi` is the default agent slot in the Windows `just` recipes); herdr code is kept for macOS |
 | Screen capture | Swift `screen.swift` (ScreenCaptureKit) | `screen_windows.py`: Pillow `ImageGrab` JPEG stream with 4-byte length prefix |
-| Voice | GPT-Live audio / ElevenLabs files | Windows SAPI TTS (`System.Speech` → WAV → `winsound`) and local Whisper STT |
+| Voice | GPT-Live audio / ElevenLabs files | Local neural TTS: Chatterbox Turbo (GPU, default) → Kokoro-82M (CPU, 54 voices) → Piper (optional) → Windows SAPI, with voice picker/upload/preview in the dashboard; local Whisper STT |
 | Agent on-screen control | Swift `steer` CLI | `apps/steer/steer_windows.py` (`STEER_CLI` is set automatically for pi child processes) |
-| Dashboard | Display-only viewer | Viewer **and** control surface: model pickers, settings, start/stop session, ask, log tail |
+| Dashboard | Display-only viewer | Redesigned responsive app console: sidebar navigation, animated state orb, Command deck (models, voice engine/voice/speed/preview/upload, session start/stop, ask), all original panels, desktop launcher + shortcut |
 | Settings | `.env` / constants | `apps/screen-agent/.data/settings.json` shared by agent and dashboard, hot-reloaded before every turn |
 | Events | `events.jsonl` | Same schema and ordering; additive `reply`, `model_error`, `audio_error`, `stt_error`, `control_ask`, `control_error` |
 
@@ -55,16 +58,18 @@ helpers) is still present. Set `LOCAL_LOOP=0` with `provider: "openai"` and an
           vision + text reply                  tool calls (save_note,
                     │                           create_agent, steer_agent, …)
                     ▼                                   │
-          SAPI TTS → speech-N.wav → winsound             ▼
-                    │                           pi --mode rpc processes
-                    ▼                           (agents/<name>/ work + events)
+          local TTS → speech-N.wav → winsound           ▼
+          (Chatterbox Turbo → Kokoro → Piper → SAPI)  pi --mode rpc processes
+                    │                           (agents/<name>/ work + events)
+                    ▼
              events.jsonl  ──► terminal console + dashboard fold/index
 ```
 
 One turn (`LocalLive._answer`, `apps/screen-agent/local_live.py`):
 
-1. Reload `settings.json`; if the model, base URL or agent model changed, apply
-   it and log a **full** `config` event so the dashboard fold replaces its state.
+1. Reload `settings.json`; if the model, base URL, agent model or a voice
+   setting changed, apply it and log a **full** `config` event so the dashboard
+   fold replaces its state.
 2. Log `prompt`, `session.input_transcript.delta`, capture one screen frame,
    resize to fit 1280×720 JPEG and log `session.delegation.created`.
 3. Send history + `local-system-prompt.md` + the current screen (and the
@@ -84,7 +89,11 @@ One turn (`LocalLive._answer`, `apps/screen-agent/local_live.py`):
 |---|---|
 | `apps/screen-agent/settings.py` | Defaults, `.env` loader, `load_settings`, `api_key`, `use_local_loop` |
 | `apps/screen-agent/local_live.py` | `LocalLive`, `OmniRouteClient`, `normalize_response`, `to_chat_tools`, `encode_frame` |
-| `apps/screen-agent/local_speech.py` | SAPI `synthesize`, `play_audio`, `transcribe_file` (Whisper / faster-whisper), `Microphone` VAD |
+| `apps/screen-agent/local_speech.py` | Pluggable local TTS (`synthesize_with_info`: Chatterbox worker, Kokoro ONNX, optional Piper, Windows SAPI/POSIX fallback, voice lists, text cleanup), `warmup`, `play_audio`, `transcribe_file` (Whisper / faster-whisper), `Microphone` VAD |
+| `apps/screen-agent/tts_worker.py` | Persistent Chatterbox Turbo worker: loads the model once, caches per-voice conditionals, writes 24 kHz WAVs |
+| `apps/screen-agent/tts_cli.py` | Local speech `doctor`, `voices`, `say`, `bench` and the JSON-line `serve` preview worker |
+| `apps/screen-agent/voices/*.wav` | Four included Chatterbox reference clips (`nova`, `atlas`, `emma`, `echo`) |
+| `scripts/setup_speech.py` | Installs Kokoro model files and the isolated `.tts-venv` with PyTorch 2.6 + Chatterbox Turbo |
 | `apps/screen-agent/screen_windows.py` | Length-prefixed JPEG screen stream for `media.Feed` on Windows |
 | `apps/screen-agent/agent.py` | Local-loop `watch`/`talk`, typed+dashboard questions, Windows window list, slash commands |
 | `apps/screen-agent/media.py` | Windows capture via Pillow; `Feed` uses `screen_windows.py` on Windows |
@@ -93,8 +102,10 @@ One turn (`LocalLive._answer`, `apps/screen-agent/local_live.py`):
 | `apps/screen-agent/speak.py`, `transcribe.py` | Fall back to local speech when `ELEVENLABS_API_KEY` is not set |
 | `prompt_engineering/live-agent/local-system-prompt.md` | System prompt for the local loop |
 | `apps/steer/steer_windows.py` | Windows desktop automation CLI for pi agents |
-| `apps/dashboard/{server.py,fold.py,index.html}` | Control API, settings persistence, OmniRoute catalog, live controls, free-model pricing |
-| `apps/screen-agent/tests/test_local_live.py` | Offline tests for settings, protocol, client, session, speech, platform |
+| `apps/dashboard/{server.py,fold.py,index.html}` | Redesigned UI, control API, settings persistence, OmniRoute catalog, live controls, TTS voice catalog/upload/preview, free-model pricing, state file |
+| `apps/dashboard/{launcher.py,icon.svg,icon.png,icon.ico}` | Desktop launcher (`--status`, `--stop`, chromeless Edge/Chrome app window) and app artwork |
+| `scripts/create-shortcut.ps1` | Creates the Windows Desktop shortcut **GPT-Live Screen Agent** |
+| `apps/screen-agent/tests/test_local_live.py` | Offline tests for settings, protocol, client, session, TTS engines/voices/worker, speech, platform |
 
 ---
 
@@ -109,7 +120,10 @@ One turn (`LocalLive._answer`, `apps/screen-agent/local_live.py`):
 - [OmniRoute](https://github.com/omniroute/omniroute) running locally on
   `127.0.0.1:20128` with free models available
 - Optional: `openai-whisper` (`pip install openai-whisper`) for speech input;
-  SAPI text-to-speech is part of Windows
+  Windows SAPI text-to-speech is part of Windows, and neural voices (Chatterbox
+  Turbo, Kokoro) are installed by `just speech setup`
+- Optional for Chatterbox Turbo: an NVIDIA GPU with a recent driver (tested on
+  an RTX 3090; CPU works but is slower). Kokoro runs on CPU.
 
 ### Install
 
@@ -117,6 +131,7 @@ One turn (`LocalLive._answer`, `apps/screen-agent/local_live.py`):
 cd C:\Users\TBA\Projects\oai-video-agent
 copy .env.example .env
 just install                 # uv sync --locked into apps/screen-agent/.venv
+just speech setup            # Kokoro files + Chatterbox Turbo .tts-venv (~3 GB; use --cpu without NVIDIA)
 just check                   # agent + dashboard offline tests
 ```
 
@@ -147,7 +162,10 @@ save):
   "minutes": 120,
   "voice": true,
   "fps": 2,
-  "standby": 0
+  "standby": 0,
+  "tts_engine": "auto",
+  "tts_voice": "",
+  "tts_speed": 1.0
 }
 ```
 
@@ -156,8 +174,13 @@ It lives at `apps/screen-agent/.data/settings.json` (gitignored).
 ### Run
 
 ```powershell
-# Dashboard first (opens http://127.0.0.1:8765), then press Start session in Control
-just dash
+# Create the Desktop shortcut once, then click "GPT-Live Screen Agent" any time:
+just dash shortcut
+
+# Dashboard first (opens a chromeless Edge/Chrome app window), then press Start session:
+just dash                         # or: just dash open (background server + app window)
+just dash status                  # JSON status of the background server
+just dash stop                    # stop the background server
 
 # Or from a terminal:
 just agent live display 20 pi --fps 1  # voice loop: mic + local TTS, pi agents (options after the three names)
@@ -165,8 +188,12 @@ just agent watch display               # typed questions only, no microphone
 just agent windows                     # list visible top-level windows (id + title)
 just agent reset                       # clear agent work folders (add --force while live)
 
-# Speech files without ElevenLabs:
-just speech tts "Hello from the screen agent" .\hello.wav
+# Speech tools without ElevenLabs:
+just speech doctor                     # engines, models, settings, SAPI voices
+just speech voices chatterbox          # built-in + included + uploaded voices
+just speech say "Hello" .\hello.wav --engine kokoro --voice am_michael
+just speech bench                      # latency / RTF table
+just speech tts "Hello from the screen agent" .\hello.wav   # ElevenLabs if key set, else local auto
 just speech stt .\hello.wav .\hello.txt
 ```
 
@@ -197,21 +224,27 @@ the start of every turn.
 | `voice` | `true` | — | TTS playback + microphone for `live`; dashboard checkbox |
 | `fps` | `2` | — | Recorded in `config` (frames are captured per question) |
 | `standby` | `0` | — | Recorded in `config`; the local loop does not pause (no continuous stream) |
+| `tts_engine` | `auto` | `TTS_ENGINE` | `auto`, `chatterbox`, `kokoro`, `piper` or `sapi`; `auto` tries chatterbox → kokoro → piper → sapi |
+| `tts_voice` | `""` | `TTS_VOICE` | Engine voice id or Chatterbox reference clip name/path; empty = engine default |
+| `tts_speed` | `1.0` | `TTS_SPEED` | 0.5–2.0; Kokoro/Piper/SAPI only (Chatterbox Turbo ignores speed) |
 
 Validation in the dashboard: `provider` 1–100 chars without spaces; `base_url`
 starts with `http://` or `https://`; model ids up to 200 chars without
 whitespace/control characters; `minutes` 1–120; `fps` 0.1–4; `standby` 0 or
-5–60; `voice` must be a JSON boolean.
+5–60; `voice` must be a JSON boolean; `tts_engine` one of the five choices;
+`tts_voice` up to 200 chars without control characters; `tts_speed` 0.5–2.
 
 **Precedence:** agent: defaults → `settings.json` → environment variables
-(`OMNIROUTE_BASE_URL`, `LIVE_MODEL`, `BACKEND_MODEL`, `AGENT_MODEL`). Dashboard:
-defaults → file → environment fallback for keys absent or empty in the file. If
-you want the dashboard to own model choice, leave those four variables unset
-(the shipped `.env` comments them out on purpose).
+(`OMNIROUTE_BASE_URL`, `LIVE_MODEL`, `BACKEND_MODEL`, `AGENT_MODEL`,
+`TTS_ENGINE`, `TTS_VOICE`, `TTS_SPEED`). Dashboard: defaults → file →
+environment fallback for keys absent or empty in the file. If you want the
+dashboard to own model and voice choice, leave those variables unset (the
+shipped `.env` comments them out on purpose).
 
-**Hot reload:** changing `live_model`, `agent_model` or `base_url` while a
-session runs applies before the next question and emits a new full `config`
-event. `target`, `voice`, `minutes`, `fps` and `standby` are fixed at session
+**Hot reload:** changing `live_model`, `agent_model`, `base_url`, `tts_engine`,
+`tts_voice` or `tts_speed` while a session runs applies before the next reply
+and emits a new full `config` event (which now includes the TTS fields).
+`target`, `voice` (on/off), `minutes`, `fps` and `standby` are fixed at session
 start; restart the session to change them. `agent_model` only affects pi agents
 started afterwards — existing agents keep the model they were started with.
 
@@ -222,6 +255,9 @@ started afterwards — existing agents keep the model they were started with.
 | `OMNIROUTE_API_KEY` / `OPENAI_COMPATIBLE_API_KEY` | `local` | Bearer token sent to OmniRoute (`api_key()`) |
 | `OMNIROUTE_BASE_URL` | `http://127.0.0.1:20128/v1` | Settings override / dashboard env fallback |
 | `LIVE_MODEL`, `BACKEND_MODEL`, `AGENT_MODEL` | see table above | Settings overrides |
+| `TTS_ENGINE`, `TTS_VOICE`, `TTS_SPEED` | see table above | Settings overrides for local speech |
+| `CHATTERBOX_DEVICE`, `CHATTERBOX_PYTHON`, `CHATTERBOX_TIMEOUT` | auto/cuda/cpu, `.tts-venv`, `240` | Chatterbox worker device override, interpreter override, per-synthesis timeout |
+| `KOKORO_MODEL`, `KOKORO_VOICES`, `PIPER_CLI`, `PIPER_MODEL` | `.data/models/...`, `piper` on PATH | Override local model/CLI paths |
 | `LOCAL_LOOP` | auto (`1` on Windows or `provider=omniroute`) | `0`/`false`/`no`/`off` forces the WebRTC path; any other non-empty value forces the local loop |
 | `OMNIROUTE_TIMEOUT` | `120` | Per-request timeout (seconds) for `/chat/completions` |
 | `LOCAL_MAX_TOOL_ROUNDS` | `6` | Tool-call rounds per question |
@@ -295,23 +331,55 @@ Tips for choosing free models:
 
 ---
 
-## 6. Local speech: SAPI TTS and Whisper STT
+## 6. Local speech: Chatterbox Turbo, Kokoro, SAPI and Whisper STT
 
-No ElevenLabs key is needed.
+No ElevenLabs key is needed. Full research, benchmarks and troubleshooting live
+in [`docs/tts-engines.md`](tts-engines.md); this is the short version.
 
-**Text to speech** (`local_speech.synthesize`):
+**Text to speech** (`local_speech.synthesize` / `synthesize_with_info`):
 
-- Runs PowerShell `System.Speech.Synthesis.SpeechSynthesizer` and writes a PCM
-  WAV to `<run>/speech-N.wav`; `winsound.PlaySound` plays it on the default
-  output device (macOS `say` / `espeak` are fallbacks for other platforms).
-- `SAPI_VOICE` picks a voice (empty = system default); `SAPI_RATE` sets speed.
-  A 5.5 s WAV synthesizes in about 0.5 s; playback blocks the turn, so replies
-  are heard before the next question is processed.
-- `just speech tts` (`speak.py`) uses ElevenLabs when `ELEVENLABS_API_KEY` is
-  set, otherwise calls the local synthesizer. A local request for a non-`.wav`
-  output gets a sibling `.wav` path printed.
-- If synthesis/playback fails, `audio_error` is logged once, the console says
-  speech output is unavailable, and the text reply is still shown and logged.
+- **Engines, in `auto` order:** **Chatterbox Turbo** (Resemble AI, MIT, 350M,
+  GPU via PyTorch 2.6/cu124 in `apps/screen-agent/.tts-venv`, ~3 GB VRAM, warm
+  replies ~2.5 s for ~5 s of audio on an RTX 3090, natural/expressive with
+  `[laugh]`/`[chuckle]` tags and voice cloning from a 5 s reference clip) →
+  **Kokoro-82M** (Apache-2.0, CPU ONNX, 54 voices, ~1.1 s for ~5 s of audio,
+  first load ~1.5 s) → **Piper** (optional `piper` CLI + `.onnx` voice) →
+  **Windows SAPI** (`System.Speech`, ~0.4 s, always available; macOS `say` /
+  `espeak` elsewhere). Every engine writes a PCM WAV to `<run>/speech-N.wav`;
+  `winsound.PlaySound` plays it on the default output device.
+- **Voices:** Chatterbox has a built-in Turbo voice plus four included
+  reference clips (`nova`, `atlas`, `emma`, `echo` in
+  `apps/screen-agent/voices/`) and any `*.wav` uploaded to
+  `.data/voices/`; Kokoro exposes 54 built-in ids (`af_heart` default);
+  SAPI exposes installed voices; Piper lists `.data/models/piper/*.onnx`.
+  `tts_voice` selects one; empty means the engine default. Under `auto`, a
+  Kokoro voice id routes to Kokoro first and a Chatterbox reference routes to
+  Chatterbox first.
+- **Cold start:** loading Chatterbox once takes ~20–33 s (Python/PyTorch
+  import, ~9–12 s model load including the PerTh watermarker, and the first
+  CUDA warm-up generation). A live session runs `local_speech.warmup()` in a
+  background thread at start so the first reply is warm; `tts_cli.py serve`
+  keeps a warm preview worker for the dashboard. Kokoro's first call costs
+  ~1.5 s; SAPI is instant. `tts_speed` (0.5–2.0) applies to Kokoro, Piper and
+  SAPI; Chatterbox Turbo always speaks at natural pace.
+- **Fallback:** in `auto`, a failing engine falls through to the next one and
+  the reply/preview reports `fallback_from`; an explicit `tts_engine` has no
+  silent fallback. If every engine fails or playback fails, `audio_error` is
+  logged once, the console says speech output is unavailable, and the text
+  reply is still shown and logged. `reply` events record `tts_engine` and
+  `tts_voice` when audio was written.
+- **Setup:** `just speech setup` downloads Kokoro files (~354 MB) and builds
+  `.tts-venv` (~3 GB; `--cpu` for CPU PyTorch, `--force` to rebuild,
+  `--warmup` to pre-download/warm Chatterbox, which fetches ~2 GB of model
+  weights on first run). `just speech doctor`, `voices`, `say`, `bench` and
+  `tts` wrap `tts_cli.py`/`speak.py`. `just speech tts` (`speak.py`) uses
+  ElevenLabs when `ELEVENLABS_API_KEY` is set, otherwise local TTS; a local
+  request for a non-`.wav` output gets a sibling `.wav` path printed.
+- **Dashboard control:** the Command deck's **Voice & speech** strip switches
+  engine, picks a voice from a grouped dropdown, uploads a 5–120 s 16-bit WAV
+  reference clip, adjusts speed and plays a **Preview voice** sample through a
+  persistent worker; changes apply on the next turn (and emit a fresh
+  `config`).
 - `LocalLive` is half-duplex: the reply is played to completion; the microphone
   is muted while it plays. **Use headphones** — there is no echo cancellation.
 
@@ -378,30 +446,65 @@ future upgrade path.
 
 `just dash` (or `python apps/dashboard/server.py`) serves the dashboard on
 `127.0.0.1:8765` (next free port if taken) using only the Python standard
-library; the app venv is not required. All existing panels remain: header,
-last-90-seconds timeline, session, modes, response times, event stream, cost,
-reasoning model, agents, events by type, tools, tool calls, plus the new
-**Control** panel above the columns. It stays usable with no runs yet.
+library; the app venv is not required for the server itself (voice previews and
+uploads use the screen-agent venv). The page is a redesigned, responsive
+production console inspired by Skydive/Freefall: a sticky sidebar navigates all
+panels; a top bar shows an animated state orb (grey when idle/closed, pulsing
+green when live, blue in standby, red when stalled/failed), a state pill, clock,
+activity line, and actor lamps; the main area is a scrollable board of cards.
+All original panels remain: last-90-seconds timeline, session, modes, response
+times, event stream, cost, reasoning model, agents, events by type, tools, tool
+calls — plus the **Command deck** above them. It stays usable with no runs yet
+(empty state covers only the board). Layout: three board columns ≥1320 px, two
+columns below that, one below 900 px; the sidebar becomes a compact scrollable
+top bar below 1080 px; no horizontal page overflow at phone widths.
 
-Control panel, from top to bottom:
+### Command deck
 
-- **OmniRoute status** — green/red dot, model count or error, refreshed on load,
-  every 60 s via `/api/state`, and with **Refresh models**.
-- **Models** — **Live model**, **Backend model** (grouped dropdowns: Free
-  routers, Free models, Local Ollama, All models capped at 400, plus editable
-  custom input) and **Agent model** (placeholder `empty = session model`).
-  Saving reports `Saved` and, while a session is live, `— applies next turn`.
-  Fields being edited are not overwritten by the 3 s state poll.
-- **Session** — target, minutes, voice checkbox, agent mode, fps/standby fields
-  as exposed, **Start session** / **Stop**. Start saves settings and launches
-  from `apps/screen-agent`:
+- **Ask & session (left):** the prompt bar (Send), quick buttons `/explain`,
+  `/changes`, `/next`, **Start session** / **Stop**, status chip, **View log
+  tail**, and target/minutes/Voice checkbox/Agents settings. Starting saves the
+  merged settings and launches from `apps/screen-agent`:
   `python agent.py live <target> <minutes> --agents <agent_mode> --fps <fps> --standby <standby>`
   using `.venv\Scripts\python.exe` (or `uv run --locked python`). Output/errors
   go to `apps/screen-agent/.data/dashboard-session.log`; a second start while
-  running returns HTTP 409; **View log tail** shows the last 8 KB.
-- **Ask** — text box, Send, quick buttons `/explain`, `/changes`, `/next`. The
-  question is appended to the live run's `control.jsonl`; the session picks it
-  up within ~0.25 s and answers in the terminal/dashboard and by voice.
+  running returns HTTP 409; **View log tail** shows the last 8 KB. Quick-button
+  aliases are expanded by `LocalLive` (`LOCAL_PROMPTS`) so `/explain` works
+  from `control.jsonl` too.
+- **Models (right):** OmniRoute status dot/count/error, **Refresh models**,
+  **Live model**, **Backend model** (grouped dropdowns: Free routers, Free
+  models, Local Ollama, All models capped at 400, plus editable custom input)
+  and **Agent model** (`empty = session model`). Saving reports `Saved` and,
+  while live, `— applies next turn`; open dropdowns and edited fields are not
+  overwritten by the 3 s state poll.
+- **Voice & speech (full width below):** **Engine** (`auto`, Chatterbox Turbo,
+  Kokoro 82M, Piper, System · Windows SAPI), **Voice** grouped dropdown (see
+  section 6), **Speed** slider with live `1.00×` output, **Preview voice**
+  (plays the sample in an inline audio player and reports engine, voice, audio
+  length and synthesis time), **Upload WAV** (5–120 s 16-bit PCM; switches to
+  Chatterbox and selects the new voice) and a **Ready:** availability hint from
+  `/api/state`.
+
+### Desktop launcher, icon and shortcut
+
+- `just dash shortcut` runs `scripts/create-shortcut.ps1`, which puts **GPT-Live
+  Screen Agent** on the Desktop (optionally `-StartMenu`) with the custom app
+  icon (`apps/dashboard/icon.ico`) targeting `pythonw.exe "...\apps\dashboard\launcher.py"`.
+- `launcher.py` (stdlib only, no console under pythonw) checks for a healthy
+  server via `/api/state`, starts `server.py --port 8765 --no-open` hidden with
+  `CREATE_NO_WINDOW` and logs to `.data/dashboard-server.log` if needed, waits
+  up to 20 s, then opens a chromeless Edge/Chrome app window (`--app=URL
+  --window-size=1440,980`, falling back to the default browser). `--status`,
+  `--stop`, `--no-open` and `--port N` are available; `just dash open`,
+  `just dash status`, `just dash stop` wrap them. On failure with no console it
+  shows a Windows message box with the log tail.
+- The server writes `.data/dashboard.json` (`url`, `port`, `pid`, `started_at`)
+  at start and removes it on clean exit so the launcher and `--stop` can find
+  it. Browser app-mode opening is also used by plain `just dash`
+  (`GPT_LIVE_BROWSER_TAB=1` forces a normal tab).
+- Artwork: `apps/dashboard/icon.svg` (source; embedded as base64 twice in the
+  page for tab icon and sidebar brand), `icon.png` (256 px) and `icon.ico`
+  (16–256 px multi-size).
 
 ### HTTP API
 
@@ -409,14 +512,18 @@ Control panel, from top to bottom:
 |---|---|
 | `GET /` | Dashboard page |
 | `GET /stream?run=<id\|latest>` | Server-sent events, one full snapshot per update |
-| `GET /api/state` | `{ok, settings, omni, session, runs, active_run, freefall}` |
+| `GET /api/state` | `{ok, settings, omni, session, runs, active_run, freefall, tts}` (`tts` = availability + engines) |
 | `GET /api/models?refresh=1` | OmniRoute catalog (15 s timeout, 60 s cache per base URL) |
 | `GET /api/session` | `{ok, running, pid, run_id, started_at, exit_code, message}` |
 | `GET /api/session/log` | Extension: last 8 KB of `dashboard-session.log` |
-| `POST /api/settings` | Validate + merge patch, atomically write `settings.json` |
+| `POST /api/settings` | Validate + merge patch, atomically write `settings.json` (includes TTS fields) |
 | `POST /api/session/start` | Validate/save optional settings, spawn the session, return `{ok, pid, run_id}` |
 | `POST /api/session/stop` | Append `{"type":"stop"}` to the live run, wait up to 5 s, then terminate/kill the dashboard-started process |
 | `POST /api/ask` | `{text, run?}` → append ask line to the chosen run's `control.jsonl` |
+| `GET /api/tts/voices?engine=…` | Voices for an engine (`auto` combines Chatterbox + Kokoro) with labels, groups and availability |
+| `POST /api/tts/preview` | `{engine?, voice?, speed?, text?}` → synthesize through the persistent preview worker, return metadata and URL |
+| `GET /api/tts/preview.wav` | Last preview WAV (`audio/wav`, no-store) |
+| `POST /api/voices?name=<stem>` | Upload a validated 5–120 s 16-bit PCM WAV reference clip to `.data/voices/<stem>.wav` |
 
 ### `control.jsonl` protocol
 
@@ -430,6 +537,7 @@ Lines appended by the dashboard to `<run>/control.jsonl`:
 `LocalLive._control_loop` polls the file every 0.25 s, tracks its byte offset
 (resetting if the file shrinks), and handles:
 - `ask` → queues the question (up to 1000 chars) and logs `control_ask`;
+  `/explain`, `/changes` and `/next` expand to their ready-made prompts;
 - `stop` → stops the session as if stopped from the CLI (`stopped` event);
 - invalid JSON → `control_error` event, loop continues.
 
@@ -464,9 +572,18 @@ just agent talk 60                        # mic + speaker for 60 seconds
 just agent explain                        # /explain on the display, then /quit
 just agent review                         # read the newest transcript offline
 just agent reset                          # clear agent work folders (--force while live)
-just speech tts "text" out.wav            # ElevenLabs if key set, else local SAPI
+just speech setup                         # Kokoro files + Chatterbox Turbo .tts-venv
+just speech doctor                        # engines, models, voices
+just speech voices chatterbox             # or kokoro / sapi / auto / piper
+just speech say "text" out.wav --engine kokoro --voice am_michael
+just speech bench                         # latency / RTF table
+just speech tts "text" out.wav            # ElevenLabs if key set, else local auto TTS
 just speech stt in.wav out.txt            # ElevenLabs if key set, else local Whisper
-just dash                                 # dashboard + control panel
+just dash                                 # dashboard + Command deck (opens app window)
+just dash open                            # desktop launcher: background server + app window
+just dash status                          # JSON status of the launcher-managed server
+just dash stop                            # stop the launcher-managed server
+just dash shortcut                        # create the Desktop shortcut (Windows)
 just dash check                           # dashboard offline tests
 ```
 
@@ -475,6 +592,8 @@ Slash commands (typed or dashboard quick buttons): `/explain`, `/changes`,
 `/next` map to ready-made questions; `/status` and `/agents` are local and make
 no model call. `local_questions` reads stdin on a daemon thread (Windows
 `ProactorEventLoop` cannot connect console pipes with `connect_read_pipe`).
+The dashboard quick buttons work through `control.jsonl` because `LocalLive`
+maps the same three aliases before queueing a question.
 
 Each run writes to `apps/screen-agent/.data/runs/<YYYYMMDD-HHMMSS>/`:
 `events.jsonl`, `control.jsonl` (when used), `notes.md` (when `save_note` is
@@ -506,6 +625,14 @@ used), `speech-N.wav`, `voice-*.wav`, and `agents/<name>/` for pi agents.
 - **Free-model variance.** Free routing can return 402/404/429 or time out;
   the session logs `model_error` and continues. `auto/best-free` is the
   recommended default; switch models from the dashboard when one is slow.
+- **Local TTS trade-offs.** Chatterbox Turbo is archived research (MIT) as of
+  August 2026, is English-only, embeds a PerTh watermark in every clip, needs
+  ~3 GB VRAM per worker and has a ~20–33 s cold load (hidden at session start
+  by background warm-up, but a cold dashboard preview shows it). Its reference
+  clips must be 5–120 s 16-bit PCM WAV and only voices you have consent to use
+  should be cloned. Kokoro runs on CPU with 54 fixed voices; its espeak-ng /
+  phonemizer dependencies are GPL-3.0. Windows SAPI is instant but robotic. See
+  [`docs/tts-engines.md`](tts-engines.md).
 - **Terminal encoding.** `console.py` reconfigures redirected stdout/stderr to
   UTF-8 and falls back to ASCII if a stream cannot be reconfigured, so symbols
   such as `→` and `…` cannot crash a session when output is piped or logged
@@ -520,11 +647,11 @@ used), `speech-N.wav`, `voice-*.wav`, and `agents/<name>/` for pi agents.
 ## 11. Tests
 
 ```powershell
-# screen-agent: 170 tests, 47 skipped on Windows (herdr sockets, POSIX pty)
+# screen-agent: 178 tests, 47 skipped on Windows (herdr sockets, POSIX pty)
 cd apps\screen-agent
 uv run --locked python -m unittest discover -s tests -v
 
-# dashboard: 103 tests on Windows, 3.9+ stdlib only
+# dashboard: 110 tests on Windows, 3.9+ stdlib only
 cd ..\dashboard
 python -m unittest discover -s tests -v
 
@@ -532,15 +659,23 @@ python -m unittest discover -s tests -v
 just check
 ```
 
-- `apps/screen-agent/tests/test_local_live.py` adds 32 offline tests: settings
-  defaults/sanitization/env precedence, tool-spec conversion, response
-  normalization, frame encoding, mock OmniRoute HTTP client, missing choices,
-  event ordering for the fold (`tool_call` before `response.completed`), tool
-  round trip (`save_note`, failing `view_agent`, unknown tool, bad arguments),
-  `model_error` fallback, settings hot reload (new model on next call + fresh
-  `config`), `control.jsonl` ask/stop/malformed handling, microphone utterance
-  path, TTS/audio fallback, SAPI synthesis, Whisper fallback wiring, and
+- `apps/screen-agent/tests/test_local_live.py` adds 40 offline tests: settings
+  defaults/sanitization/env precedence (including TTS settings), tool-spec
+  conversion, response normalization, frame encoding, mock OmniRoute HTTP
+  client, missing choices, event ordering for the fold (`tool_call` before
+  `response.completed`), tool round trip (`save_note`, failing `view_agent`,
+  unknown tool, bad arguments), `model_error` fallback, settings hot reload
+  (new model on next call + fresh `config`), `control.jsonl` ask/stop/malformed
+  handling and quick-alias expansion, microphone utterance path, text cleanup,
+  voice lookup/lists, auto ordering and voice-aware routing, auto fallback and
+  explicit-engine failure, Chatterbox worker protocol/restart with a fake
+  worker, TTS/audio fallback, SAPI synthesis, Whisper fallback wiring, and
   Windows launcher behavior.
+- `apps/dashboard/tests/` adds TTS coverage: state availability, voice
+  catalogs, WAV upload validation/storage/rejections, preview endpoint and WAV
+  serving, persistent preview worker (round trip, warm reuse, error handling,
+  close) with a stub `tts_cli.py`, settings validation for TTS, and page
+  assertions for the new Command deck, voice controls and API paths.
 - Existing Windows compatibility fixes: UTF-8 file access in dashboard tests,
   CRLF-tolerant icon comparison, Windows timings in `test_console.py`, POSIX
   skips in herdr/pty tests, `TemporaryDirectory` for pi session reader.
@@ -553,6 +688,26 @@ just check
     `/api/session/stop` → `stopped` event. Run `20261230-155553`.
   - Local speech chain: SAPI synthesized a WAV and Whisper CLI transcribed it
     back exactly.
+  - Chatterbox Turbo on RTX 3090 (CUDA 12.4, torch 2.6.0): warm replies
+    2.3–3.3 s for 4–6 s of audio; GPU voice cloning from `nova`/`atlas`/
+    `emma`/`echo` references; ~3.0 GB VRAM; cold load + warm-up ~20–33 s.
+  - Dashboard voice UI driven by Playwright: switch engine to Kokoro (54
+    voices, `af_heart`), select `am_michael`, set speed 1.2×, preview (1.2 s
+    synth) and play the WAV, upload a reference WAV (auto-switches to
+    Chatterbox, selects the new voice), revert to defaults; no console errors.
+  - Live TTS end-to-end (run `20261230-165928`): dashboard start with voice on
+    and `tts_engine=auto` → first reply after 30.2 s (free-model turn + TTS
+    warm-up) with `tts_engine=chatterbox`, `voice=default`, `speech-1.wav`;
+    live switch to `kokoro`/`am_michael`/1.1× → second reply in 14.1 s (free
+    model latency varies; Kokoro synth itself ~1.2 s) with
+    `tts_engine=kokoro`, `tts_voice=am_michael`, `speech-2.wav`; 2 `config`
+    events with the latest recording `tts_engine=kokoro`,
+    `tts_voice=am_michael`, `tts_speed=1.1`; no
+    `audio_error`/`model_error`/`stt_error`.
+  - Desktop shortcut created on the Desktop (`GPT-Live Screen Agent.lnk`);
+    clicking it launched the chromeless Chrome app window at
+    `http://127.0.0.1:8765/`; `just dash stop`/`--status` verified the
+    launcher-managed server lifecycle.
 
 `python` on `PATH` is fine for the dashboard (stdlib only); the app itself uses
 the uv-managed Python 3.12 venv.
@@ -566,7 +721,11 @@ the uv-managed Python 3.12 venv.
 | Dashboard says `OmniRoute: offline` | OmniRoute at `base_url` is not answering or returned 401/5xx. Start it, verify `Invoke-WebRequest http://127.0.0.1:20128/v1/models -Headers @{Authorization="Bearer $env:OPENAI_COMPATIBLE_API_KEY"}`, or set `OMNIROUTE_API_KEY` / `OPENAI_COMPATIBLE_API_KEY`. Press **Refresh models**. |
 | `model_error` / `Sorry, the model request failed` | 402/404/429/404/timeout from the selected free model. Pick `auto/best-free` or another free router in the dashboard; check OmniRoute logs/cooldowns; raise `OMNIROUTE_TIMEOUT` for slow models. |
 | Model change in the dashboard does not apply | An environment variable (`LIVE_MODEL`, `BACKEND_MODEL`, `AGENT_MODEL`) overrides `settings.json`; remove it or edit the variable. Target/voice/minutes/fps need a new session. |
-| `Speech output unavailable` / `audio_error` | PowerShell or `System.Speech` missing, or no audio output device. Test in PowerShell: `Add-Type -AssemblyName System.Speech; (New-Object System.Speech.Synthesis.SpeechSynthesizer).Speak("test")`. Set `SAPI_VOICE` if a specific voice is needed. |
+| `Speech output unavailable` / `audio_error` | Read the message: with `auto`, Chatterbox/Kokoro failures fall back to SAPI; an explicit engine does not. Run `just speech doctor`; for Chatterbox see `.data/tts-worker.log` (or `just speech setup --cpu --force` for CPU PyTorch); for SAPI test `Add-Type -AssemblyName System.Speech; (New-Object System.Speech.Synthesis.SpeechSynthesizer).Speak("test")`; check the output device. |
+| Voice picker empty or preview fails | `just speech doctor`; run `just speech setup` for Kokoro files and the Chatterbox venv. Preview failures are shown under the controls (first Chatterbox load can take ~25 s). The oldest preview stays playable after a failed new preview. |
+| Uploaded WAV rejected | Needs RIFF/WAVE, mono or stereo, 16-bit PCM, ≥8 kHz and 5–120 s, ≤25 MB; name must be letters/digits/space/`._-` and not `default`. Re-encode with `ffmpeg -i in.mp3 -ac 1 -ar 24000 -sample_fmt s16 out.wav`. |
+| `Chatterbox Turbo is not installed` | Run `just speech setup`; verify `.tts-venv\Scripts\python.exe` and `tts_worker.py` exist. |
+| Desktop shortcut does not open | Check the shortcut points at `pythonw.exe "...\apps\dashboard\launcher.py"` with icon `icon.ico`; recreate with `just dash shortcut`; read `.data/dashboard-server.log` on failure. |
 | `Speech input unavailable` / `stt_error` | No microphone device, `sounddevice`/`numpy` missing (run `uv sync --locked`), or no Whisper: install `openai-whisper` (`whisper --help`) or `faster-whisper` in the agent venv. Check `MIC_THRESHOLD` (lower for quiet mics) and Windows microphone privacy settings. |
 | No words are transcribed from speech | Try `just agent watch` typing first, run `whisper voice-*.wav --model base` manually, or lower `MIC_THRESHOLD`. |
 | `pi` agent creation fails | `pi --version`; ensure `pi` is on `PATH` (`.CMD` shims are wrapped automatically). Verify `~/.pi/agent/models.json` defines provider `omniroute` with base URL `http://127.0.0.1:20128/v1`; set `agent_model` only if the session model is not the one you want agents to use. |
@@ -582,7 +741,9 @@ the uv-managed Python 3.12 venv.
 
 - `.env.example` — all supported variables, with the fork's section
 - `apps/screen-agent/.data/settings.json` — local settings (gitignored)
-- `apps/dashboard/README.md` — panel reference, settings schema, API, control protocol
+- `docs/tts-engines.md` — local TTS options, benchmarks, voices and troubleshooting
+- `apps/dashboard/README.md` — panel reference, Command deck, launcher, settings schema, API, control protocol
+- `apps/dashboard/launcher.py`, `icon.*`, `scripts/create-shortcut.ps1` — desktop app entry point and artwork
 - `apps/steer/README-windows.md` — Windows desktop automation contract and limitations
 - `prompt_engineering/live-agent/local-system-prompt.md` — local loop system prompt
 - `tests` live in `apps/screen-agent/tests/` and `apps/dashboard/tests/`

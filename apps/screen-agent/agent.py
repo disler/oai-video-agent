@@ -17,7 +17,7 @@ import settings as agent_settings
 from agents import MODES, load
 from console import tell
 from live import Live
-from local_live import LocalLive
+from local_live import LOCAL_PROMPTS as PROMPTS, LocalLive
 from media import FPS, RATE, SAMPLES, Feed, capture
 from problem import Problem
 
@@ -62,11 +62,6 @@ def list_windows_windows():
     return "\n".join(rows) if rows else "No visible top-level windows."
 
 
-PROMPTS = {
-    "/explain": "Explain what is on screen, what the person is doing, and what visible details support your explanation. Separate anything uncertain.",
-    "/changes": "What changed since my previous question? Describe the sequence and point out anything unexpected.",
-    "/next": "What is the next useful check based on this screen? Give one reason. Do not take any action.",
-}
 HELP = "/explain  /changes  /next  /status  /agents  /help  /quit"
 
 

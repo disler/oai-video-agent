@@ -42,6 +42,15 @@ ENV_KEYS = (
     "PI_AGENT_MODEL",
     "PI_AGENT_PROVIDER",
     "LOCAL_LOOP",
+    "TTS_ENGINE",
+    "TTS_VOICE",
+    "TTS_SPEED",
+    "SAPI_VOICE",
+    "SAPI_RATE",
+    "KOKORO_MODEL",
+    "KOKORO_VOICES",
+    "PIPER_MODEL",
+    "PIPER_CLI",
 )
 
 
@@ -173,6 +182,38 @@ class SettingsTests(unittest.TestCase):
         path.write_text(json.dumps({"minutes": 0, "fps": 0, "standby": 0}))
         values = agent_settings.load_settings(path)
         self.assertEqual((values["minutes"], values["fps"], values["standby"]), (1, 0.1, 0))
+
+    def test_tts_settings_defaults_env_and_sanitizing(self):
+        path = self.folder / "settings.json"
+        values = agent_settings.load_settings(path)
+        self.assertEqual(values["tts_engine"], "auto")
+        self.assertEqual(values["tts_voice"], "")
+        self.assertEqual(values["tts_speed"], 1.0)
+        with patch.dict(
+            os.environ,
+            {"TTS_ENGINE": "kokoro", "TTS_VOICE": "am_michael", "TTS_SPEED": "1.25"},
+        ):
+            values = agent_settings.load_settings(path)
+        self.assertEqual(
+            (values["tts_engine"], values["tts_voice"], values["tts_speed"]),
+            ("kokoro", "am_michael", 1.25),
+        )
+        path.write_text(
+            json.dumps({"tts_engine": "elevenlabs", "tts_voice": 7, "tts_speed": 9}),
+            encoding="utf-8",
+        )
+        values = agent_settings.load_settings(path)
+        self.assertEqual(values["tts_engine"], "auto")
+        self.assertEqual(values["tts_voice"], "")
+        self.assertEqual(values["tts_speed"], 2.0)
+        path.write_text(
+            json.dumps({"tts_engine": "sapi", "tts_voice": "Microsoft Zira Desktop", "tts_speed": 0.1}),
+            encoding="utf-8",
+        )
+        values = agent_settings.load_settings(path)
+        self.assertEqual(values["tts_engine"], "sapi")
+        self.assertEqual(values["tts_voice"], "Microsoft Zira Desktop")
+        self.assertEqual(values["tts_speed"], 0.5)
 
     def test_api_key_prefers_omniroute_then_compatible_then_local(self):
         with patch.dict(
@@ -763,6 +804,17 @@ class LocalLiveTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reply["audio_samples"], 0)
         self.assertEqual(self.played, [])
 
+    async def test_dashboard_quick_button_alias_expands_to_a_prompt(self):
+        client = FakeClient([text_reply("Explained.")])
+        session = self.make_session(client)
+
+        async def action(live):
+            await live.ask_local("/explain")
+
+        await session.run(action)
+        content = client.calls[0]["messages"][-1]["content"]
+        self.assertIn("Explain what is on screen", content[0]["text"])
+
     async def test_typed_session_without_voice_skips_synthesis(self):
         client = FakeClient([text_reply("Quiet reply.")])
         session = self.make_session(client, voice=False)
@@ -800,10 +852,158 @@ class LocalSpeechTests(unittest.TestCase):
     )
     def test_windows_sapi_synthesizes_a_wav(self):
         path = self.folder / "hello.wav"
-        local_speech.synthesize("Hello from the screen agent.", path)
+        out, info = local_speech.synthesize_with_info(
+            "Hello from the screen agent.", path, engine="sapi"
+        )
+        self.assertEqual(out, path)
+        self.assertEqual(info["engine"], "sapi")
         self.assertTrue(path.is_file())
         self.assertGreater(path.stat().st_size, 44)
         self.assertGreater(local_speech.wav_seconds(path), 0.3)
+
+    def test_clean_text_strips_markdown_but_keeps_paralinguistic_tags(self):
+        cleaned = local_speech.clean_text(
+            "## Done\n- Saved **notes** in `notes.md` [docs](http://example.test/x) "
+            "https://example.test/y [chuckle]"
+        )
+        self.assertEqual(cleaned, "Done Saved notes in notes.md docs link [chuckle]")
+        with self.assertRaises(ValueError):
+            local_speech.clean_text("   ")
+
+    def test_reference_voice_lookup_and_voice_lists(self):
+        self.assertIsNone(local_speech.reference_voice_path(""))
+        self.assertIsNone(local_speech.reference_voice_path("default"))
+        nova = local_speech.reference_voice_path("nova")
+        self.assertIsNotNone(nova)
+        self.assertTrue(nova.is_file())
+        with self.assertRaises(FileNotFoundError):
+            local_speech.reference_voice_path("definitely-missing-voice")
+        chatterbox = local_speech.list_voices("chatterbox")
+        self.assertEqual(chatterbox[0]["id"], "default")
+        self.assertIn("nova", [voice["id"] for voice in chatterbox])
+        kokoro = local_speech.list_voices("kokoro")
+        self.assertEqual(len(kokoro), 54)
+        self.assertIn("Heart · US English · Female", [voice["label"] for voice in kokoro])
+
+    def test_auto_engine_order_and_voice_routing(self):
+        all_ready = {"chatterbox": True, "kokoro": True, "piper": False, "sapi": True}
+        with patch.object(local_speech, "availability", return_value=all_ready):
+            self.assertEqual(local_speech.resolve_engine("auto"), "chatterbox")
+            self.assertEqual(local_speech.resolve_engine("kokoro"), "kokoro")
+            with patch.object(
+                local_speech,
+                "availability",
+                return_value={"chatterbox": False, "kokoro": False, "piper": False, "sapi": False},
+            ):
+                with self.assertRaises(local_speech.TTSError):
+                    local_speech.resolve_engine("auto")
+            with patch.object(
+                local_speech,
+                "availability",
+                return_value={"chatterbox": False, "kokoro": False, "piper": False, "sapi": True},
+            ):
+                with self.assertRaises(local_speech.TTSError) as caught:
+                    local_speech.resolve_engine("chatterbox")
+                self.assertIn("not installed", str(caught.exception))
+
+        calls = []
+
+        def fake_chatterbox(text, output, voice, speed, timeout):
+            calls.append(("chatterbox", voice))
+            local_speech.write_wav(output, b"\x00\x00" * 8000, rate=16000)
+            return {"engine": "chatterbox", "voice": voice or "default", "duration": 0.5}
+
+        def fake_kokoro(text, output, voice, speed):
+            calls.append(("kokoro", voice))
+            local_speech.write_wav(output, b"\x00\x00" * 8000, rate=16000)
+            return {"engine": "kokoro", "voice": voice, "duration": 0.5}
+
+        with patch.object(local_speech, "availability", return_value=all_ready), \
+             patch.object(local_speech, "_synthesize_chatterbox", side_effect=fake_chatterbox), \
+             patch.object(local_speech, "_synthesize_kokoro", side_effect=fake_kokoro):
+            # A Kokoro voice id under auto goes to Kokoro first.
+            _, info = local_speech.synthesize_with_info(
+                "Hello.", self.folder / "k.wav", engine="auto", voice="am_michael"
+            )
+            self.assertEqual(calls[-1], ("kokoro", "am_michael"))
+            self.assertEqual(info["engine"], "kokoro")
+            # A Chatterbox reference clip goes to Chatterbox first.
+            _, info = local_speech.synthesize_with_info(
+                "Hello.", self.folder / "c.wav", engine="auto", voice="nova"
+            )
+            self.assertEqual(calls[-1], ("chatterbox", "nova"))
+            self.assertEqual(info["engine"], "chatterbox")
+            # Empty voice uses the first engine in auto order.
+            _, info = local_speech.synthesize_with_info(
+                "Hello.", self.folder / "d.wav", engine="auto", voice=""
+            )
+            self.assertEqual(info["engine"], "chatterbox")
+
+    def test_auto_falls_back_when_an_engine_fails(self):
+        ready = {"chatterbox": True, "kokoro": True, "piper": False, "sapi": True}
+
+        def broken(*args, **kwargs):
+            raise RuntimeError("cuda out of memory")
+
+        def fake_kokoro(text, output, voice, speed):
+            local_speech.write_wav(output, b"\x00\x00" * 8000, rate=16000)
+            return {"engine": "kokoro", "voice": voice, "duration": 0.5}
+
+        with patch.object(local_speech, "availability", return_value=ready), \
+             patch.object(local_speech, "_synthesize_chatterbox", side_effect=broken), \
+             patch.object(local_speech, "_synthesize_kokoro", side_effect=fake_kokoro) as kokoro:
+            _, info = local_speech.synthesize_with_info(
+                "Hello.", self.folder / "fallback.wav", engine="auto", voice=""
+            )
+        kokoro.assert_called_once()
+        self.assertEqual(info["engine"], "kokoro")
+        self.assertEqual(info["fallback_from"], "chatterbox")
+        self.assertIn("cuda out of memory", info["fallback_error"])
+
+    def test_explicit_engine_failure_does_not_fall_back(self):
+        ready = {"chatterbox": True, "kokoro": True, "piper": False, "sapi": True}
+        with patch.object(local_speech, "availability", return_value=ready), \
+             patch.object(local_speech, "_synthesize_chatterbox", side_effect=RuntimeError("nope")), \
+             patch.object(local_speech, "_synthesize_kokoro") as kokoro:
+            with self.assertRaises(local_speech.TTSError) as caught:
+                local_speech.synthesize_with_info(
+                    "Hello.", self.folder / "x.wav", engine="chatterbox"
+                )
+        self.assertIn("nope", str(caught.exception))
+        kokoro.assert_not_called()
+
+    def test_chatterbox_worker_protocol_round_trip_error_and_restart(self):
+        script = self.folder / "fake_worker.py"
+        script.write_text(
+            "import json, sys\n"
+            "for line in sys.stdin:\n"
+            "    req = json.loads(line)\n"
+            "    cmd = req.get('cmd')\n"
+            "    if cmd == 'die': sys.exit(4)\n"
+            "    if cmd == 'boom':\n"
+            "        print(json.dumps({'ok': False, 'error': 'boom'}), flush=True); continue\n"
+            "    print(json.dumps({'ok': True, 'echo': req}), flush=True)\n",
+            encoding="utf-8",
+        )
+        worker = local_speech._ChatterboxWorker()
+        worker.log_path = self.folder / "worker.log"
+        with patch.object(local_speech, "TTS_WORKER", script), \
+             patch.object(local_speech, "worker_python", return_value=Path(os.sys.executable)):
+            try:
+                answer = worker.request({"cmd": "ping", "n": 1}, timeout=10)
+                self.assertEqual(answer["echo"]["cmd"], "ping")
+                with self.assertRaises(local_speech.TTSError) as caught:
+                    worker.request({"cmd": "boom"}, timeout=10)
+                self.assertIn("boom", str(caught.exception))
+                # The worker stays alive after a reported error.
+                self.assertEqual(worker.request({"cmd": "ping"}, timeout=10)["echo"]["cmd"], "ping")
+                with self.assertRaises(local_speech.TTSError) as caught:
+                    worker.request({"cmd": "die"}, timeout=10)
+                self.assertIn("exited", str(caught.exception))
+                # A dead worker is restarted on the next request.
+                self.assertEqual(worker.request({"cmd": "ping"}, timeout=10)["echo"]["cmd"], "ping")
+            finally:
+                worker._kill()
 
     def test_microphone_segments_loud_speech_between_silence(self):
         heard = []

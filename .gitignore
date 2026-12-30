@@ -1,5 +1,6 @@
 .env
 .venv/
+.tts-venv/
 .data/
 .build/
 __pycache__/

@@ -47,6 +47,12 @@ LOCAL_SYSTEM_PROMPT = (
 MAX_TOOL_ROUNDS = int(os.environ.get("LOCAL_MAX_TOOL_ROUNDS", "6"))
 MAX_TOKENS = int(os.environ.get("LOCAL_MAX_TOKENS", "1600"))
 HISTORY_TURNS = 6
+# The dashboard's quick buttons send these aliases through control.jsonl.
+LOCAL_PROMPTS = {
+    "/explain": "Explain what is on screen, what the person is doing, and what visible details support your explanation. Separate anything uncertain.",
+    "/changes": "What changed since my previous question? Describe the sequence and point out anything unexpected.",
+    "/next": "What is the next useful check based on this screen? Give one reason. Do not take any action.",
+}
 FRAME_SIZE = (1280, 720)
 FRAME_QUALITY = 75
 SPEAKERS = {
@@ -263,8 +269,11 @@ class LocalLive:
         self.fps = fps
         self.settings_path = Path(settings_path) if settings_path else agent_settings.settings_path()
         self.client = client
+        self.custom_synthesize = synthesize is not None
         self.synthesize_fn = synthesize or local_speech.synthesize
         self.play_fn = play or local_speech.play_audio
+        self.tts_info: dict = {}
+        self._warmup_task = None
         self.play_audio = bool(self.info.get("voice"))
         self.screen = LocalScreen(fps)
         self.start = time.monotonic()
@@ -318,6 +327,9 @@ class LocalLive:
         # backend selection if a hand-edited file leaves it empty.
         self.model = self.live_model or self._configured_backend_model
         self.agent_model = (values.get("agent_model") or "").strip()
+        self.tts_engine = str(values.get("tts_engine") or "auto")
+        self.tts_voice = str(values.get("tts_voice") or "")
+        self.tts_speed = values.get("tts_speed", 1.0)
         if self.client is None:
             self.client = OmniRouteClient(self.base_url)
         elif (
@@ -335,6 +347,12 @@ class LocalLive:
                 changes.append(f"agent model → {values['agent_model'] or 'pi default'}")
             if old.get("base_url") != values["base_url"]:
                 changes.append(f"base URL → {values['base_url']}")
+            if old.get("tts_engine") != values["tts_engine"]:
+                changes.append(f"voice engine → {values['tts_engine']}")
+            if old.get("tts_voice") != values["tts_voice"]:
+                changes.append(f"voice → {values['tts_voice'] or 'default'}")
+            if old.get("tts_speed") != values["tts_speed"]:
+                changes.append(f"voice speed → {values['tts_speed']}x")
             if changes:
                 self._reload_after_change(changes)
 
@@ -345,6 +363,9 @@ class LocalLive:
         self._configured_backend_model = self._values["backend_model"].strip()
         self.model = self.live_model or self._configured_backend_model
         self.agent_model = (self._values.get("agent_model") or "").strip()
+        self.tts_engine = str(self._values.get("tts_engine") or "auto")
+        self.tts_voice = str(self._values.get("tts_voice") or "")
+        self.tts_speed = self._values.get("tts_speed", 1.0)
         self._apply_agent_model()
         self.note("config", **self._config_fields())
         self.console.tell("Settings applied: " + ", ".join(changes), "settings")
@@ -378,6 +399,9 @@ class LocalLive:
             "local_loop": True,
             "provider": self.provider,
             "base_url": self.base_url,
+            "tts_engine": self.tts_engine,
+            "tts_voice": self.tts_voice,
+            "tts_speed": self.tts_speed,
             "agent_mode": self.mode,
             "tools": [spec["name"] for spec in backend_tools],
             "tool_specs": [
@@ -606,12 +630,25 @@ class LocalLive:
         self.audio_turns += 1
         audio_file = self.folder / f"speech-{self.audio_turns}.wav"
         audio_seconds = 0.0
+        info: dict = {}
         if self.play_audio:
             mic = getattr(self, "mic", None)
             if mic is not None:
                 mic.muted = True
             try:
-                await asyncio.to_thread(self.synthesize_fn, text, audio_file)
+                if self.custom_synthesize:
+                    await asyncio.to_thread(self.synthesize_fn, text, audio_file)
+                else:
+                    _, info = await asyncio.to_thread(
+                        local_speech.synthesize_with_info, text, audio_file
+                    )
+                self.tts_info = info
+                if info.get("fallback_from"):
+                    self.console.tell(
+                        f"Voice: {info['fallback_from']} failed; used {info.get('engine')} "
+                        f"({clip(str(info.get('fallback_error', '')), 120)}).",
+                        "audio",
+                    )
                 audio_seconds = local_speech.wav_seconds(audio_file)
                 self.samples += int(audio_seconds * RATE)
                 await asyncio.to_thread(self.play_fn, audio_file)
@@ -629,11 +666,20 @@ class LocalLive:
                 if mic is not None:
                     mic.muted = False
         if record_reply:
+            extra = {}
+            if audio_file.exists() and self.tts_info:
+                extra = {
+                    "tts_engine": self.tts_info.get("engine"),
+                    "tts_voice": self.tts_info.get("voice"),
+                }
+                if self.tts_info.get("fallback_from"):
+                    extra["tts_fallback_from"] = self.tts_info.get("fallback_from")
             self.log(
                 "reply",
                 text=text,
                 audio_samples=self.samples,
                 audio_file=audio_file.name if audio_file.exists() else None,
+                **extra,
             )
 
     # ---- control file, worker, microphone ----
@@ -641,8 +687,9 @@ class LocalLive:
     def submit(self, text, name=None, source="typed"):
         """Queue a question from any source. Returns a Future with the answer."""
         future = self.loop.create_future()
+        question = LOCAL_PROMPTS.get(str(text).strip(), str(text))
         self.questions.put_nowait(
-            Question(text=str(text), name=name, source=source, future=future)
+            Question(text=question, name=name, source=source, future=future)
         )
         return future
 
@@ -806,8 +853,23 @@ class LocalLive:
                 else:
                     item.future.cancel()
 
+    def _warmup_tts(self):
+        """Load the speech engine in the background so the first reply is fast."""
+        try:
+            info = local_speech.warmup()
+            detail = ", ".join(
+                f"{key}={value}" for key, value in info.items() if value is not None
+            )
+            self.console.tell(f"TTS ready ({detail})", "setup")
+        except Exception as exc:
+            self.console.tell(
+                f"TTS warmup skipped ({clip(f'{type(exc).__name__}: {exc}', 140)})", "audio"
+            )
+
     async def run(self, action=None):
         self.log("session.started", model=self.model)
+        if self.play_audio and not self.custom_synthesize:
+            self._warmup_task = asyncio.create_task(asyncio.to_thread(self._warmup_tts))
         self.ready.set()
         self._pulse_task = asyncio.create_task(self.pulse())
         self._worker_task = asyncio.create_task(self._worker())
@@ -872,5 +934,7 @@ class LocalLive:
             self._finish_questions(error=RuntimeError("Session ended"))
             if left := await self.agents.close():
                 self.console.tell(left)
+            if not self.custom_synthesize:
+                await asyncio.to_thread(local_speech.shutdown)
             self.log("stopped", frames=self.screen.count, samples=self.samples)
             self.console.close()

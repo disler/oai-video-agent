@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import shutil
@@ -6,9 +7,11 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 import urllib.error
 import urllib.request
+import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
@@ -640,6 +643,21 @@ class SettingsTests(unittest.TestCase):
         )
         self.assertEqual(validate_patch({"unknown_only": 1}), {})
         self.assertEqual(validate_patch({"standby": 5})["standby"], 5)
+        self.assertEqual(
+            validate_patch(
+                {
+                    "tts_engine": "chatterbox",
+                    "tts_voice": " nova ",
+                    "tts_speed": 1.25,
+                }
+            ),
+            {"tts_engine": "chatterbox", "tts_voice": "nova", "tts_speed": 1.25},
+        )
+        self.assertEqual(
+            validate_patch({"tts_engine": "auto", "tts_voice": "", "tts_speed": 0.5}),
+            {"tts_engine": "auto", "tts_voice": "", "tts_speed": 0.5},
+        )
+        self.assertEqual(validate_patch({"tts_speed": 2})["tts_speed"], 2.0)
 
     def test_validation_rejects_bad_values(self):
         bad = {
@@ -661,6 +679,9 @@ class SettingsTests(unittest.TestCase):
             "fps": [True, 0.05, 4.1, "2", float("nan"), float("inf")],
             "standby": [True, 4, 61, 2.5, "10"],
             "voice": ["true", 1, 0, None],
+            "tts_engine": ["elevenlabs", "", None, 1],
+            "tts_voice": [7, "bad\nname", "x" * 201, None],
+            "tts_speed": [True, 0.4, 2.1, "1", float("nan"), float("inf")],
         }
         for key, values in bad.items():
             for value in values:
@@ -816,6 +837,10 @@ class ApiTestCase(unittest.TestCase):
                 "AGENT_MODEL": "",
                 "OMNIROUTE_API_KEY": "",
                 "OPENAI_COMPATIBLE_API_KEY": "",
+                "TTS_ENGINE": "",
+                "TTS_VOICE": "",
+                "TTS_SPEED": "",
+                "PIPER_CLI": "",
             },
         )
         env.start()
@@ -1706,6 +1731,264 @@ class ApiMiscTests(ApiTestCase):
                 self.assertFalse(dashboard_server.freefall_present())
 
 
+def make_wav(seconds=6.0, rate=16000, channels=1, width=2):
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as audio:
+        audio.setnchannels(channels)
+        audio.setsampwidth(width)
+        audio.setframerate(rate)
+        audio.writeframes(b"\x00" * int(seconds * rate) * channels * width)
+    return buffer.getvalue()
+
+
+class TtsApiTests(ApiTestCase):
+    def post_voice(self, name, raw, content_type="audio/wav"):
+        request = urllib.request.Request(
+            f"{self.url}/api/voices?name={name}",
+            data=raw,
+            method="POST",
+            headers={"Content-Type": content_type},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=10) as response:
+                return response.status, json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            with exc:
+                return exc.code, json.loads(exc.read().decode("utf-8"))
+
+    def test_state_reports_tts_availability(self):
+        status, state = self.get_json("/api/state")
+        self.assertEqual(status, 200)
+        self.assertEqual(set(state["tts"]["available"]), {"chatterbox", "kokoro", "piper", "sapi"})
+        self.assertIn("chatterbox", state["tts"]["engines"])
+        self.assertFalse(state["tts"]["available"]["chatterbox"])
+        self.assertFalse(state["tts"]["available"]["kokoro"])
+        cb = self.screen / ".tts-venv" / "Scripts" / "python.exe"
+        cb.parent.mkdir(parents=True)
+        cb.write_text("x", encoding="utf-8")
+        (self.screen / "tts_worker.py").write_text("# worker", encoding="utf-8")
+        kokoro = self.data / "models" / "kokoro"
+        kokoro.mkdir(parents=True)
+        (kokoro / "kokoro-v1.0.onnx").write_bytes(b"model")
+        (kokoro / "voices-v1.0.bin").write_bytes(b"voices")
+        status, state = self.get_json("/api/state")
+        self.assertTrue(state["tts"]["available"]["chatterbox"])
+        self.assertTrue(state["tts"]["available"]["kokoro"])
+
+    def test_tts_voices_endpoint_lists_engine_voices(self):
+        status, kokoro = self.get_json("/api/tts/voices?engine=kokoro")
+        self.assertEqual(status, 200)
+        self.assertEqual(kokoro["engine"], "kokoro")
+        self.assertEqual(len(kokoro["voices"]), 54)
+        self.assertIn("af_heart", [v["id"] for v in kokoro["voices"]])
+        self.assertEqual(kokoro["voices"][0]["group"], "Kokoro voices")
+
+        shipped = self.screen / "voices"
+        shipped.mkdir(parents=True)
+        (shipped / "nova.wav").write_bytes(b"RIFF")
+        custom = self.data / "voices"
+        custom.mkdir(parents=True)
+        (custom / "my_voice.wav").write_bytes(b"RIFF")
+        status, chatterbox = self.get_json("/api/tts/voices?engine=chatterbox")
+        self.assertEqual(status, 200)
+        ids = [v["id"] for v in chatterbox["voices"]]
+        self.assertEqual(ids[0], "")
+        self.assertIn("my_voice", ids)
+        self.assertIn("nova", ids)
+        self.assertLess(ids.index("my_voice"), ids.index("nova"))
+
+        with mock.patch.object(
+            dashboard_server, "sapi_voice_names", return_value=["Microsoft Zira Desktop"]
+        ) as names:
+            status, sapi = self.get_json("/api/tts/voices?engine=sapi")
+        self.assertEqual(status, 200)
+        self.assertEqual([v["id"] for v in sapi["voices"]], ["", "Microsoft Zira Desktop"])
+        names.assert_called_once()
+
+        status, unknown = self.get_json("/api/tts/voices?engine=bogus")
+        self.assertEqual(status, 200)
+        self.assertEqual(unknown["engine"], "auto")
+        auto_ids = [v["id"] for v in unknown["voices"]]
+        self.assertIn("af_heart", auto_ids)
+        self.assertIn("nova", auto_ids)
+        self.assertIn("", auto_ids)
+
+    def test_voice_upload_validates_and_stores_reference_wav(self):
+        raw = make_wav(6.0)
+        status, body = self.post_voice("my_voice", raw)
+        self.assertEqual(status, 200, body)
+        self.assertIs(body["ok"], True)
+        self.assertEqual(body["voice"]["id"], "my_voice")
+        self.assertEqual(body["voice"]["label"], "My Voice")
+        self.assertEqual(body["voice"]["group"], "Your voices")
+        self.assertAlmostEqual(body["voice"]["duration"], 6.0, places=1)
+        self.assertEqual(body["voice"]["sample_rate"], 16000)
+        target = self.data / "voices" / "my_voice.wav"
+        self.assertEqual(target.read_bytes(), raw)
+        _, listed = self.get_json("/api/tts/voices?engine=chatterbox")
+        self.assertIn("my_voice", [v["id"] for v in listed["voices"]])
+        # The uploaded voice is a valid settings value and previews with it.
+        status, body = self.post("/api/settings", {"tts_engine": "chatterbox", "tts_voice": "my_voice"})
+        self.assertEqual(status, 200)
+        self.assertEqual(body["settings"]["tts_voice"], "my_voice")
+
+        status, body = self.post_voice("short", make_wav(1.0))
+        self.assertEqual(status, 400)
+        self.assertIn("5 seconds", body["error"])
+        self.assertFalse((self.data / "voices" / "short.wav").exists())
+
+        status, body = self.post_voice("not_wav", b"hello world" * 20)
+        self.assertEqual(status, 400)
+        self.assertIn("RIFF", body["error"])
+
+        status, body = self.post_voice("default", raw)
+        self.assertEqual(status, 400)
+        status, body = self.post_voice("..%2Fevil", raw)
+        self.assertEqual(status, 400)
+        status, body = self.post_voice("eight_bit", make_wav(6.0, width=1))
+        self.assertEqual(status, 400)
+        self.assertIn("16-bit", body["error"])
+        status, body = self.post_voice("", raw)
+        self.assertEqual(status, 400)
+
+    def test_voice_upload_rejects_oversized_body_before_reading(self):
+        request = urllib.request.Request(
+            f"{self.url}/api/voices?name=big",
+            data=b"",
+            method="POST",
+            headers={"Content-Length": str(dashboard_server.MAX_VOICE_BYTES + 1)},
+        )
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(request, timeout=5)
+        caught.exception.close()
+        self.assertEqual(caught.exception.code, 413)
+
+    def test_tts_preview_endpoint_and_wav_serving(self):
+        data_dir = self.data
+
+        class FakePreview:
+            def __init__(self):
+                self.calls = []
+
+            def close(self):
+                pass
+
+            def synthesize(self, text=None, engine=None, voice=None, speed=None):
+                self.calls.append({"text": text, "engine": engine, "voice": voice, "speed": speed})
+                folder = data_dir / "preview"
+                folder.mkdir(parents=True, exist_ok=True)
+                (folder / "voice-preview.wav").write_bytes(make_wav(0.5))
+                return {"ok": True, "url": "/api/tts/preview.wav?v=1", "engine": "kokoro", "voice": voice, "duration": 0.5, "text": text}
+
+        fake = FakePreview()
+        self.server.preview = fake
+        status, body = self.post("/api/tts/preview", {})
+        self.assertEqual(status, 200, body)
+        self.assertIs(body["ok"], True)
+        call = fake.calls[-1]
+        self.assertEqual(call["engine"], "auto")
+        self.assertEqual(call["voice"], "")
+        self.assertEqual(call["speed"], 1.0)
+        self.assertEqual(call["text"], dashboard_server.PREVIEW_TEXT)
+
+        status, body = self.post(
+            "/api/tts/preview",
+            {"engine": "kokoro", "voice": "am_michael", "speed": 1.2, "text": "Hello there"},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(fake.calls[-1], {"text": "Hello there", "engine": "kokoro", "voice": "am_michael", "speed": 1.2})
+
+        status, raw = self.get_raw("/api/tts/preview.wav")
+        self.assertEqual(status, 200)
+        with wave.open(io.BytesIO(raw), "rb") as audio:
+            self.assertAlmostEqual(audio.getnframes() / audio.getframerate(), 0.5, places=2)
+
+        for bad in (
+            {"engine": "nope"},
+            {"engine": "kokoro", "voice": 7},
+            {"engine": "kokoro", "speed": 9},
+            {"engine": "kokoro", "speed": True},
+            {"engine": "kokoro", "text": ""},
+            {"engine": "kokoro", "text": "x" * 301},
+        ):
+            with self.subTest(bad=bad):
+                before = len(fake.calls)
+                status, body = self.post("/api/tts/preview", bad)
+                self.assertEqual(status, 400, body)
+                self.assertEqual(len(fake.calls), before)
+
+        # Settings supply defaults when the body leaves fields out.
+        self.write_settings_file({**SETTINGS_DEFAULTS, "tts_engine": "kokoro", "tts_voice": "af_heart", "tts_speed": 1.3})
+        status, body = self.post("/api/tts/preview", {})
+        self.assertEqual(status, 200)
+        self.assertEqual(fake.calls[-1]["engine"], "kokoro")
+        self.assertEqual(fake.calls[-1]["voice"], "af_heart")
+        self.assertEqual(fake.calls[-1]["speed"], 1.3)
+
+        status, body = self.post("/api/tts/preview", {"engine": "sapi", "voice": "", "speed": 1.0})
+        fake.synthesize = lambda **kwargs: (_ for _ in ()).throw(RuntimeError("worker exited"))
+        status, body = self.post("/api/tts/preview", {"engine": "sapi"})
+        self.assertEqual(status, 502)
+        self.assertIn("worker exited", body["error"])
+
+    def test_tts_preview_wav_missing(self):
+        status, body = self.get_json("/api/tts/preview.wav")
+        self.assertEqual(status, 404)
+        self.assertIs(body["ok"], False)
+
+    def test_preview_service_persistent_worker_round_trip(self):
+        fake_screen = self.temp / "preview-screen"
+        fake_screen.mkdir()
+        script = fake_screen / "tts_cli.py"
+        script.write_text(
+            "import json, os, sys, time, wave\n"
+            "def wav(path):\n"
+            "    with wave.open(path, 'wb') as w:\n"
+            "        w.setnchannels(1); w.setsampwidth(2); w.setframerate(16000); w.writeframes(b'\\x00\\x00' * 8000)\n"
+            "for line in sys.stdin:\n"
+            "    req = json.loads(line)\n"
+            "    if req.get('voice') == 'boom':\n"
+            "        print(json.dumps({'ok': False, 'error': 'bad voice'}), flush=True); continue\n"
+            "    wav(req['output'])\n"
+            "    print(json.dumps({'ok': True, 'engine': req.get('engine'), 'voice': req.get('voice') or 'default', 'duration': 0.5, 'gen_seconds': 0.01, 'load_seconds': 0.0, 'device': 'test', 'pid': os.getpid(), 'speed': req.get('speed')}), flush=True)\n",
+            encoding="utf-8",
+        )
+        fake_server = types.SimpleNamespace(
+            screen_agent=fake_screen,
+            data_dir=self.temp / "preview-data",
+            popen=subprocess.Popen,
+        )
+        service = dashboard_server.TtsPreviewService(fake_server)
+        self.addCleanup(service.close)
+        with mock.patch.object(dashboard_server, "agent_python", return_value=[sys.executable]):
+            result = service.synthesize(text="Hello there", engine="kokoro", voice="af_heart", speed=1.1)
+            self.assertIs(result["ok"], True)
+            self.assertEqual(result["engine"], "kokoro")
+            self.assertEqual(result["voice"], "af_heart")
+            self.assertIn("/api/tts/preview.wav?v=", result["url"])
+            self.assertEqual(result["duration"], 0.5)
+            preview = self.temp / "preview-data" / "preview" / "voice-preview.wav"
+            self.assertTrue(preview.is_file())
+            with wave.open(str(preview), "rb") as audio:
+                self.assertAlmostEqual(audio.getnframes() / 16000, 0.5)
+            first_pid = service.proc.pid
+            result2 = service.synthesize(text="Again", engine="sapi", voice="", speed=1.0)
+            self.assertEqual(service.proc.pid, first_pid)  # same warm worker on the second request
+            self.assertEqual(result2["engine"], "sapi")
+            with self.assertRaises(RuntimeError) as caught:
+                service.synthesize(text="Boom", engine="kokoro", voice="boom", speed=1.0)
+            self.assertIn("bad voice", str(caught.exception))
+            self.assertTrue(preview.is_file())  # the previous good preview stays intact
+            self.assertEqual(service.synthesize(text="Ok", engine="kokoro", voice="af_heart", speed=1.0)["engine"], "kokoro")
+            # Validation happens before the worker starts.
+            with self.assertRaises(ValueError):
+                service.synthesize(text="", engine="kokoro")
+            with self.assertRaises(ValueError):
+                service.synthesize(text="x" * 301, engine="kokoro")
+        service.close()
+        self.assertIsNone(service.proc)
+
+
 class ControlPageTests(unittest.TestCase):
     def setUp(self):
         self.page = (HERE.parent / "index.html").read_text(encoding="utf-8")
@@ -1731,6 +2014,21 @@ class ControlPageTests(unittest.TestCase):
             'data-ask="/next"',
             'id="logBtn"',
             'id="logTail"',
+            'id="ttsEngineInput"',
+            'id="ttsVoiceSelect"',
+            'id="ttsSpeedInput"',
+            'id="ttsSpeedValue"',
+            'id="ttsPreviewBtn"',
+            'id="voiceUploadInput"',
+            'id="ttsAudio"',
+            'id="ttsMsg"',
+            'id="ttsAvail"',
+            '"/api/tts/voices?engine="',
+            '"/api/tts/preview"',
+            '"/api/voices?name="',
+            "function previewVoice(",
+            "function uploadVoice(",
+            "function loadVoices(",
             "Free routers",
             "Free models",
             "Local Ollama",
