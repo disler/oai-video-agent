@@ -158,7 +158,13 @@ class HttpTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        self.server = Dashboard(("127.0.0.1", 0), [self.root])
+        # Isolate from the real .data folder (including any dashboard-token.txt).
+        self.server = Dashboard(
+            ("127.0.0.1", 0),
+            [self.root],
+            data_dir=self.root / "data",
+            screen_agent=self.root / "screen-agent",
+        )
         thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         thread.start()
         self.addCleanup(thread.join, 5)
