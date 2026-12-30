@@ -1,21 +1,33 @@
-set positional-arguments
 set working-directory := "../.."
+set windows-shell := ["powershell.exe", "-NoLogo", "-Command"]
 
 # List speech commands
 [default]
 default:
     @just --list speech
 
-# Generate MP3 with ElevenLabs (paid)
+# Generate speech (ElevenLabs when ELEVENLABS_API_KEY is set, otherwise local Windows SAPI)
+[unix]
 tts text output:
-    @test -n "${ELEVENLABS_API_KEY:-}" || { echo "ElevenLabs key missing" >&2; exit 1; }
-    uv run --project apps/screen-agent --locked apps/screen-agent/speak.py "$1" "$2"
+    uv run --project apps/screen-agent --locked apps/screen-agent/speak.py "{{ text }}" "{{ output }}"
 
-# Transcribe audio to text with ElevenLabs (paid)
+# Generate speech (ElevenLabs when ELEVENLABS_API_KEY is set, otherwise local Windows SAPI)
+[windows]
+tts text output:
+    uv run --project apps/screen-agent --locked apps/screen-agent/speak.py "{{ text }}" "{{ output }}"
+
+# Transcribe audio to text (ElevenLabs when ELEVENLABS_API_KEY is set, otherwise local Whisper)
+[unix]
 stt input output:
-    uv run --project apps/screen-agent --locked apps/screen-agent/transcribe.py "$1" "$2"
+    uv run --project apps/screen-agent --locked apps/screen-agent/transcribe.py "{{ input }}" "{{ output }}"
 
-# Generate Calculator voice prompts (paid)
+# Transcribe audio to text (ElevenLabs when ELEVENLABS_API_KEY is set, otherwise local Whisper)
+[windows]
+stt input output:
+    uv run --project apps/screen-agent --locked apps/screen-agent/transcribe.py "{{ input }}" "{{ output }}"
+
+# Generate Calculator voice prompts (macOS demo)
+[unix]
 prompts:
     just speech tts "What app am I in? Keep watching and briefly narrate as I type." apps/screen-agent/.data/prompts/open.mp3
     just speech tts "Read the expression on screen and tell me the answer before I press Enter." apps/screen-agent/.data/prompts/solve.mp3

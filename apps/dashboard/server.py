@@ -1,7 +1,11 @@
-"""Serve the GPT-Live dashboard. Standard library only.
+"""Serve the GPT-Live dashboard and its control API. Standard library only.
 
-Display only. It reads the run folders the live app writes and never writes to
-them. The page gets one full snapshot per update over server-sent events.
+The page reads a run's snapshot over server-sent events (`GET /stream`) and can
+change models, start or stop a session and ask the running session questions
+through the `/api/*` endpoints. Shared settings live in
+`apps/screen-agent/.data/settings.json`; a session started from the dashboard
+appends `control.jsonl` lines to its run folder. The page itself never sends
+anything to a third party, and the server binds 127.0.0.1 only.
 
     python server.py                      follow the newest run
     python server.py --replay latest      play a recorded run again, no paid call
@@ -9,12 +13,18 @@ them. The page gets one full snapshot per update over server-sent events.
 
 import argparse
 import json
+import math
 import os
+import re
 import shutil
 import signal
+import subprocess
 import sys
+import tempfile
 import threading
 import time
+import urllib.error
+import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -23,11 +33,313 @@ from urllib.parse import parse_qs, urlparse
 from fold import Fold
 
 HERE = Path(__file__).resolve().parent
-RUNS = HERE.parent / "screen-agent" / ".data" / "runs"
+SCREEN_AGENT = HERE.parent / "screen-agent"
+DATA = SCREEN_AGENT / ".data"
+RUNS = DATA / "runs"
 REPLAYS = HERE / ".data" / "replays"
 LOG = "events.jsonl"
+CONTROL = "control.jsonl"
+SETTINGS_NAME = "settings.json"
+SESSION_LOG_NAME = "dashboard-session.log"
 STALL = 15  # seconds without the 5 second stats event before a run counts as stalled
 STALL_OLD = 300  # the same for runs recorded before the stats event
+
+# Shared settings schema and the defaults used when a key is absent.
+SETTINGS_DEFAULTS = {
+    "provider": "omniroute",
+    "base_url": "http://127.0.0.1:20128/v1",
+    "live_model": "auto/best-free",
+    "backend_model": "auto/best-free",
+    "agent_model": "",
+    "agent_mode": "pi",
+    "target": "display",
+    "minutes": 120,
+    "voice": True,
+    "fps": 2,
+    "standby": 0,
+}
+# Environment fallbacks, used when the file does not set the key.
+ENV_SETTINGS = {
+    "OMNIROUTE_BASE_URL": "base_url",
+    "LIVE_MODEL": "live_model",
+    "BACKEND_MODEL": "backend_model",
+    "AGENT_MODEL": "agent_model",
+}
+KNOWN_SETTINGS = tuple(SETTINGS_DEFAULTS)
+
+MODEL_TTL = 60.0  # seconds a model catalog stays fresh in memory
+MODEL_TIMEOUT = 15.0  # seconds to wait for OmniRoute
+MODEL_CAP = 5000  # most models returned to the page
+MAX_BODY = 64 * 1024  # largest accepted POST body
+LIVE_RUN_WINDOW = 20.0  # seconds since a run's log changed for it to count as live
+STOP_WAIT = 5.0  # seconds to let a dashboard-started session exit before signalling
+MAX_ASK = 1000
+MODEL_ID = re.compile(r"^[^\s\x00-\x1f\x7f]{1,200}$")
+AUTO_ROUTERS = ("auto/best-free", "auto/coding:free")
+
+
+# ---- settings ----
+
+
+class SettingsError(ValueError):
+    pass
+
+
+def settings_path(data_dir=None):
+    return (Path(data_dir) if data_dir else DATA) / SETTINGS_NAME
+
+
+def read_settings(data_dir=None):
+    """Effective settings: defaults, then settings.json, then env fallbacks."""
+    stored = {}
+    try:
+        raw = json.loads(settings_path(data_dir).read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            stored = raw
+    except (OSError, ValueError):
+        stored = {}
+    settings = dict(SETTINGS_DEFAULTS)
+    for key in KNOWN_SETTINGS:
+        if key in stored:
+            settings[key] = stored[key]
+    for env, key in ENV_SETTINGS.items():
+        value = os.environ.get(env)
+        if value and (key not in stored or stored[key] in (None, "")):
+            settings[key] = value
+    return settings
+
+
+def write_settings(settings, data_dir=None):
+    """Write settings.json atomically: a temp file in the same folder, then replace."""
+    path = settings_path(data_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = (json.dumps({key: settings[key] for key in KNOWN_SETTINGS}, indent=2) + "\n").encode(
+        "utf-8"
+    )
+    fd, temp = tempfile.mkstemp(prefix=".settings.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp, path)
+    except BaseException:
+        try:
+            os.unlink(temp)
+        except OSError:
+            pass
+        raise
+    return path
+
+
+def _text(key, value, low, high, spaces=True):
+    if not isinstance(value, str):
+        raise SettingsError(f"{key} must be a string.")
+    if any(ord(c) < 32 or ord(c) == 127 for c in value):
+        raise SettingsError(f"{key} must not contain control characters.")
+    if not spaces and any(c.isspace() for c in value):
+        raise SettingsError(f"{key} must not contain spaces.")
+    if len(value) < low or len(value) > high:
+        raise SettingsError(f"{key} must be {low} to {high} characters.")
+    return value
+
+
+def _number(key, value, low, high, integer=False):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise SettingsError(f"{key} must be a number.")
+    if not math.isfinite(value):
+        raise SettingsError(f"{key} must be a finite number.")
+    if value < low or value > high:
+        raise SettingsError(f"{key} must be between {low:g} and {high:g}.")
+    if integer:
+        if float(value) != int(value):
+            raise SettingsError(f"{key} must be a whole number.")
+        return int(value)
+    return int(value) if float(value).is_integer() else float(value)
+
+
+def _model_id(key, value):
+    if not isinstance(value, str) or not MODEL_ID.fullmatch(value):
+        raise SettingsError(
+            f"{key} must be a non-empty model id of at most 200 characters with no spaces."
+        )
+    return value
+
+
+def validate_patch(patch):
+    """Check known settings keys in a JSON object. Unknown keys are ignored."""
+    if not isinstance(patch, dict):
+        raise SettingsError("Settings must be a JSON object.")
+    out = {}
+    for key, value in patch.items():
+        if key == "provider":
+            out[key] = _text("provider", value.strip() if isinstance(value, str) else value, 1, 100, spaces=False)
+        elif key == "base_url":
+            text = _text("base_url", value.strip() if isinstance(value, str) else value, 1, 500, spaces=False)
+            if not (text.startswith("http://") or text.startswith("https://")):
+                raise SettingsError("base_url must start with http:// or https://.")
+            out[key] = text
+        elif key in ("live_model", "backend_model"):
+            out[key] = _model_id(key, value)
+        elif key == "agent_model":
+            if not isinstance(value, str):
+                raise SettingsError("agent_model must be a string.")
+            text = value.strip()
+            if len(text) > 200 or any(ord(c) < 32 or ord(c) == 127 for c in text):
+                raise SettingsError(
+                    "agent_model must be at most 200 characters with no control characters."
+                )
+            out[key] = text
+        elif key == "agent_mode":
+            if value not in ("pi", "herdr"):
+                raise SettingsError("agent_mode must be 'pi' or 'herdr'.")
+            out[key] = value
+        elif key == "target":
+            if not isinstance(value, str):
+                raise SettingsError("target must be a string.")
+            text = value.strip()
+            if not text or len(text) > 200 or any(ord(c) < 32 or ord(c) == 127 for c in text):
+                raise SettingsError("target must be 1 to 200 characters.")
+            out[key] = text
+        elif key == "minutes":
+            out[key] = _number("minutes", value, 1, 120, integer=True)
+        elif key == "fps":
+            out[key] = _number("fps", value, 0.1, 4)
+        elif key == "standby":
+            number = _number("standby", value, 0, 60, integer=True)
+            if number != 0 and not 5 <= number <= 60:
+                raise SettingsError("standby must be 0 or between 5 and 60 seconds.")
+            out[key] = number
+        elif key == "voice":
+            if not isinstance(value, bool):
+                raise SettingsError("voice must be true or false.")
+            out[key] = value
+    return out
+
+
+# ---- OmniRoute model catalog ----
+
+
+def omniroute_key():
+    """Bearer token for OmniRoute. Never stored, returned or printed."""
+    return (
+        os.environ.get("OMNIROUTE_API_KEY")
+        or os.environ.get("OPENAI_COMPATIBLE_API_KEY")
+        or "local"
+    )
+
+
+def _is_free(model_id, pricing, auto):
+    lower = model_id.lower()
+    if auto:
+        return "free" in lower or model_id in AUTO_ROUTERS
+    if ":free" in lower or model_id in AUTO_ROUTERS:
+        return True
+    if isinstance(pricing, dict) and "prompt" in pricing and "completion" in pricing:
+        if pricing.get("prompt") in (0, "0") and pricing.get("completion") in (0, "0"):
+            return True
+    return False
+
+
+def normalise_model(raw):
+    """One model from OmniRoute's /models payload, in the shape the page uses."""
+    if not isinstance(raw, dict):
+        return None
+    model_id = raw.get("id")
+    if not isinstance(model_id, str) or not model_id.strip():
+        return None
+    model_id = model_id.strip()
+    pricing = raw.get("pricing") if isinstance(raw.get("pricing"), dict) else None
+    auto = model_id.startswith("auto/")
+    capabilities = raw.get("capabilities") if isinstance(raw.get("capabilities"), dict) else {}
+    modalities = raw.get("input_modalities")
+    if not isinstance(modalities, list):
+        architecture = raw.get("architecture") if isinstance(raw.get("architecture"), dict) else {}
+        modalities = architecture.get("input_modalities")
+    if not isinstance(modalities, list):
+        modalities = []
+    provider = raw.get("provider")
+    if not isinstance(provider, str) or not provider.strip():
+        provider = (
+            "omniroute"
+            if auto
+            else model_id.split("/", 1)[0]
+            if "/" in model_id
+            else ""
+        )
+    context = raw.get("context_length")
+    if isinstance(context, bool) or not isinstance(context, (int, float)):
+        context = None
+    name = raw.get("name")
+    return {
+        "id": model_id,
+        "name": name if isinstance(name, str) and name else model_id,
+        "provider": provider,
+        "free": _is_free(model_id, pricing, auto),
+        "auto": auto,
+        "vision": "image" in modalities or bool(capabilities.get("vision")),
+        "tools": bool(capabilities.get("tool_calling")),
+        "context": context,
+        "price": pricing,
+    }
+
+
+def _model_group(model):
+    """0 free auto routers, 1 free models, 2 local ollama, 3 everything else."""
+    if model["auto"] and model["free"]:
+        return 0
+    if model["free"]:
+        return 1
+    provider = str(model.get("provider") or "").lower()
+    lower = model["id"].lower()
+    if provider == "ollama" or "ollama" in lower:
+        return 2
+    return 3
+
+
+def sort_models(models):
+    return sorted(models, key=lambda m: (_model_group(m), m["id"].lower()))
+
+
+def fetch_models(base_url, timeout=MODEL_TIMEOUT):
+    """GET {base_url}/models with the OmniRoute bearer key. Raises RuntimeError."""
+    url = base_url.rstrip("/") + "/models"
+    request = urllib.request.Request(
+        url,
+        headers={
+            "Authorization": "Bearer " + omniroute_key(),
+            "Accept": "application/json",
+        },
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            body = response.read(8 * 1024 * 1024)
+    except urllib.error.HTTPError as exc:
+        code = exc.code
+        exc.close()
+        raise RuntimeError(f"HTTP {code}") from None
+    except urllib.error.URLError as exc:
+        reason = getattr(exc, "reason", None) or exc
+        raise RuntimeError(str(reason) or "unreachable") from None
+    except (TimeoutError, OSError) as exc:
+        raise RuntimeError(str(exc) or "unreachable") from None
+    try:
+        payload = json.loads(body.decode("utf-8", "replace"))
+    except ValueError:
+        raise RuntimeError("OmniRoute returned invalid JSON") from None
+    items = payload.get("data") if isinstance(payload, dict) else payload
+    if not isinstance(items, list):
+        raise RuntimeError("OmniRoute returned no model list")
+    models, seen = [], set()
+    for raw in items:
+        model = normalise_model(raw)
+        if model and model["id"] not in seen:
+            seen.add(model["id"])
+            models.append(model)
+    return sort_models(models)[:MODEL_CAP]
+
+
+# ---- runs and control files ----
 
 
 def find_runs(roots):
@@ -43,6 +355,287 @@ def find_runs(roots):
                 continue
             found.append({"id": log.parent.name, "path": log, "changed": changed})
     return sorted(found, key=lambda run: (run["changed"], run["id"]), reverse=True)
+
+
+def append_control(folder, payload):
+    """Append one JSON line to a scanned run's control.jsonl."""
+    path = Path(folder) / CONTROL
+    try:
+        with path.open("a", encoding="utf-8", newline="\n") as handle:
+            handle.write(json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+    except OSError:
+        return False
+    return True
+
+
+def last_line_is_stopped(path):
+    """True when the last non-empty line of an event log is an event named stopped."""
+    try:
+        with Path(path).open("rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            size = handle.tell()
+            handle.seek(max(0, size - 262144))
+            data = handle.read()
+    except OSError:
+        return False
+    for raw in reversed(data.splitlines()):
+        if raw.strip():
+            try:
+                event = json.loads(raw)
+            except ValueError:
+                return False
+            return isinstance(event, dict) and event.get("event") == "stopped"
+    return False
+
+
+def freefall_present():
+    """Best effort check for a Freefall install."""
+    try:
+        if os.name == "nt":
+            local = os.environ.get("LOCALAPPDATA")
+            if local:
+                exe = Path(local) / "Programs" / "Freefall" / "freefall-app.exe"
+                if exe.is_file():
+                    return True
+        if shutil.which("freefall"):
+            return True
+    except Exception:
+        return False
+    return False
+
+
+def _fmt_number(value):
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return str(value)
+    if not math.isfinite(number):
+        return str(value)
+    return str(int(number)) if number.is_integer() else f"{number:g}"
+
+
+def _wait_exit(process, seconds):
+    """Wait up to `seconds` for a process to exit. True when it has."""
+    deadline = time.monotonic() + max(0.0, seconds)
+    while True:
+        if process.poll() is not None:
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
+
+
+class SessionManager:
+    """Starts, tracks and stops the screen-agent process launched from the dashboard."""
+
+    def __init__(self, dashboard):
+        self.dashboard = dashboard
+        self.lock = threading.Lock()
+        self.process = None
+        self.pid = None
+        self.started_at = None
+        self.run_id = None
+        self.exit_code = None
+        self.message = ""
+        self.known_runs = set()
+        self.stop_wait = STOP_WAIT
+
+    def _running(self):
+        return self.process is not None and self.process.poll() is None
+
+    def _refresh(self, runs=None):
+        """Update run id and exit info. The lock must be held."""
+        if self.process is None:
+            return
+        if self.process.poll() is not None and self.exit_code is None:
+            self.exit_code = self.process.returncode
+            if not self.message:
+                if self.exit_code == 0:
+                    self.message = "Session exited."
+                else:
+                    self.message = (
+                        f"Session exited with code {self.exit_code}. Open the log tail for details."
+                    )
+        if self.run_id is None and self.started_at is not None:
+            if runs is None:
+                runs = self.dashboard.runs()
+            for run in runs:
+                if run["changed"] >= self.started_at - 1.0 and run["id"] not in self.known_runs:
+                    self.run_id = run["id"]
+                    break
+
+    def status(self, runs=None):
+        with self.lock:
+            self._refresh(runs)
+            return {
+                "running": self._running(),
+                "pid": self.pid,
+                "run_id": self.run_id,
+                "started_at": self.started_at,
+                "exit_code": self.exit_code,
+                "message": self.message,
+            }
+
+    def command(self, settings):
+        """The screen-agent command line, or None when no Python is available."""
+        agent_dir = self.dashboard.screen_agent
+        if os.name == "nt":
+            venv = agent_dir / ".venv" / "Scripts" / "python.exe"
+        else:
+            venv = agent_dir / ".venv" / "bin" / "python"
+        if venv.is_file():
+            python = [str(venv)]
+        else:
+            uv = shutil.which("uv")
+            if not uv:
+                return None
+            python = [uv, "run", "--locked", "python"]
+        target = str(settings.get("target", SETTINGS_DEFAULTS["target"]))
+        minutes = _fmt_number(settings.get("minutes", SETTINGS_DEFAULTS["minutes"]))
+        agent_mode = str(settings.get("agent_mode", SETTINGS_DEFAULTS["agent_mode"]))
+        fps = _fmt_number(settings.get("fps", SETTINGS_DEFAULTS["fps"]))
+        standby = _fmt_number(settings.get("standby", SETTINGS_DEFAULTS["standby"]))
+        return python + [
+            str(agent_dir / "agent.py"),
+            "live",
+            target,
+            minutes,
+            "--agents",
+            agent_mode,
+            "--fps",
+            fps,
+            "--standby",
+            standby,
+        ]
+
+    def start(self, body):
+        dashboard = self.dashboard
+        with self.lock:
+            self._refresh()
+            if self._running():
+                return 409, {
+                    "ok": False,
+                    "error": "A session started from the dashboard is already running.",
+                }
+            try:
+                patch = validate_patch(body)
+            except SettingsError as exc:
+                return 400, {"ok": False, "error": str(exc)}
+            merged = {**dashboard.settings(), **patch}
+            command = self.command(merged)
+            if command is None:
+                return 400, {
+                    "ok": False,
+                    "error": "No Python found: expected apps/screen-agent/.venv or uv on PATH.",
+                }
+            try:
+                write_settings(merged, dashboard.data_dir)
+            except OSError as exc:
+                return 500, {"ok": False, "error": f"Could not write settings: {exc}"}
+            self.known_runs = {run["id"] for run in dashboard.runs()}
+            log_path = dashboard.data_dir / SESSION_LOG_NAME
+            env = os.environ.copy()
+            env["PYTHONUNBUFFERED"] = "1"
+            kwargs = {
+                "cwd": str(dashboard.screen_agent),
+                "stdin": subprocess.DEVNULL,
+                "stderr": subprocess.STDOUT,
+                "env": env,
+            }
+            if os.name == "nt":
+                kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            else:
+                kwargs["start_new_session"] = True
+            try:
+                log_path.parent.mkdir(parents=True, exist_ok=True)
+                with log_path.open("wb") as log:
+                    kwargs["stdout"] = log
+                    process = dashboard.popen(command, **kwargs)
+            except OSError as exc:
+                self.pid = None
+                self.started_at = None
+                self.run_id = None
+                self.exit_code = None
+                self.message = f"Could not start the session: {exc}"
+                return 500, {"ok": False, "error": self.message}
+            self.process = process
+            self.pid = process.pid
+            self.started_at = time.time()
+            self.run_id = None
+            self.exit_code = None
+            self.message = ""
+            return 200, {"ok": True, "pid": self.pid, "run_id": self.run_id}
+
+    def stop(self):
+        dashboard = self.dashboard
+        runs = dashboard.runs()
+        now = time.time()
+        live = None
+        for run in runs:
+            if now - run["changed"] <= LIVE_RUN_WINDOW and not last_line_is_stopped(run["path"]):
+                live = run
+                break
+        wrote = False
+        if live is not None:
+            wrote = append_control(live["path"].parent, {"type": "stop"})
+        with self.lock:
+            self._refresh(runs)
+            if self.run_id is None and live is not None and self.pid is not None:
+                self.run_id = live["id"]
+            run_id = live["id"] if live is not None else self.run_id
+            process = self.process
+            running = self._running()
+        forced = False
+        if running:
+            exited = _wait_exit(process, self.stop_wait)
+            if not exited:
+                forced = True
+                try:
+                    process.terminate()
+                except OSError:
+                    pass
+                if not _wait_exit(process, 2.0):
+                    try:
+                        process.kill()
+                    except OSError:
+                        pass
+                    _wait_exit(process, 1.0)
+            with self.lock:
+                self._refresh()
+                code = process.poll()
+                if code is not None:
+                    self.exit_code = code
+                    self.message = (
+                        "Session stopped."
+                        if code == 0
+                        else f"Session stopped (exit code {code}). Open the log tail for details."
+                    )
+        if wrote:
+            message = "Stop requested for the live run."
+        elif live is not None:
+            message = "Found a live run but could not write the stop request."
+        else:
+            message = "No live run to stop."
+        if running:
+            if forced:
+                message += " The dashboard-started session was terminated."
+            elif process.poll() is not None:
+                message += " The dashboard-started session exited."
+            else:
+                message += " The dashboard-started session is still shutting down."
+        elif process is not None:
+            message += " The dashboard-started session is not running."
+        return 200, {
+            "ok": True,
+            "stopped": wrote or running,
+            "run_id": run_id,
+            "message": message,
+        }
+
+
+# ---- detail helpers ----
 
 
 class Tail:
@@ -135,16 +728,149 @@ def replay(source, target, speed, backend_model=None, ready=None, name=None):
 class Dashboard(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, address, roots, backend_model=None, pinned=None):
+    def __init__(
+        self,
+        address,
+        roots,
+        backend_model=None,
+        pinned=None,
+        data_dir=None,
+        screen_agent=None,
+        popen=None,
+    ):
         super().__init__(address, Handler)
         self.roots = roots
         self.backend_model = backend_model
         self.pinned = pinned  # a run id to show instead of the newest
         self.watching = threading.Event()
         self.stopping = threading.Event()
+        self.data_dir = Path(data_dir) if data_dir else DATA
+        self.screen_agent = Path(screen_agent) if screen_agent else SCREEN_AGENT
+        self.popen = popen or subprocess.Popen
+        self.model_cache = {}  # base_url -> latest catalog probe
+        self.model_lock = threading.Lock()
+        self.session = SessionManager(self)
 
     def runs(self):
         return find_runs(self.roots)
+
+    def settings(self):
+        return read_settings(self.data_dir)
+
+    def update_settings(self, patch):
+        merged = dict(self.settings())
+        merged.update(validate_patch(patch))
+        write_settings(merged, self.data_dir)
+        return merged
+
+    def models(self, refresh=False):
+        """OmniRoute catalog, cached 60 s per base_url. Returns (base_url, entry)."""
+        base_url = str(self.settings().get("base_url") or SETTINGS_DEFAULTS["base_url"])
+        now = time.time()
+        with self.model_lock:
+            cached = self.model_cache.get(base_url)
+            if not refresh and cached and now - cached["at"] < MODEL_TTL:
+                return base_url, dict(cached)
+        models, error = None, None
+        try:
+            models = fetch_models(base_url)
+        except Exception as exc:  # offline, bad URL, bad JSON: shown in the UI
+            error = str(exc) or exc.__class__.__name__
+        with self.model_lock:
+            previous = self.model_cache.get(base_url)
+            if models is None:
+                models = list(previous["models"]) if previous else []
+            entry = {"at": time.time(), "models": models, "error": error, "ok": error is None}
+            self.model_cache[base_url] = entry
+            return base_url, dict(entry)
+
+    def omni_status(self, refresh=False):
+        base_url, entry = self.models(refresh=refresh)
+        return {
+            "ok": bool(entry.get("ok")),
+            "base_url": base_url,
+            "model_count": len(entry.get("models") or []),
+            "error": entry.get("error"),
+            "checked_at": round(entry["at"], 3),
+        }
+
+    def models_payload(self, refresh=False):
+        base_url, entry = self.models(refresh=refresh)
+        return {
+            "ok": bool(entry.get("ok")),
+            "base_url": base_url,
+            "models": entry.get("models") or [],
+            "error": entry.get("error"),
+            "checked_at": round(entry["at"], 3),
+        }
+
+
+def state_payload(server):
+    runs = server.runs()
+    known = {run["id"] for run in runs}
+    if server.pinned and server.pinned != "latest":
+        active = server.pinned if server.pinned in known else (runs[0]["id"] if runs else None)
+    else:
+        active = runs[0]["id"] if runs else None
+    return {
+        "ok": True,
+        "settings": server.settings(),
+        "omni": server.omni_status(),
+        "session": server.session.status(runs),
+        "runs": [run["id"] for run in runs],
+        "active_run": active,
+        "freefall": {"present": freefall_present()},
+    }
+
+
+def ask_run(server, body):
+    if not isinstance(body, dict):
+        return 400, {"ok": False, "error": "Expected a JSON object."}
+    text = body.get("text")
+    if not isinstance(text, str):
+        return 400, {"ok": False, "error": "text must be a string."}
+    text = text.strip()
+    if not text:
+        return 400, {"ok": False, "error": "Write a question first."}
+    if len(text) > MAX_ASK:
+        return 400, {"ok": False, "error": "text must be 1000 characters or fewer."}
+    runs = server.runs()
+    known = {run["id"]: run for run in runs}
+    wanted = body.get("run")
+    run = None
+    if isinstance(wanted, str) and wanted in known:
+        run = known[wanted]
+    elif server.pinned and server.pinned != "latest" and server.pinned in known:
+        run = known[server.pinned]
+    elif runs:
+        run = runs[0]
+    if run is None:
+        return 400, {"ok": False, "error": "No run yet. Start a session first."}
+    written = append_control(
+        run["path"].parent,
+        {
+            "type": "ask",
+            "text": text,
+            "from": "dashboard",
+            "at": round(time.time(), 3),
+        },
+    )
+    if not written:
+        return 500, {"ok": False, "error": "Could not write to the run's control file."}
+    return 200, {"ok": True, "run": run["id"]}
+
+
+def session_log(server):
+    path = server.data_dir / SESSION_LOG_NAME
+    try:
+        with path.open("rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            size = handle.tell()
+            handle.seek(max(0, size - 8192))
+            data = handle.read()
+    except OSError:
+        return {"ok": False, "error": "No session log yet."}
+    return {"ok": True, "path": SESSION_LOG_NAME, "text": data.decode("utf-8", "replace")}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -159,19 +885,110 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def reply_json(self, status, payload):
+        body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        self.reply(status, "application/json; charset=utf-8", body)
+
+    def read_json(self):
+        """Read a JSON object body. Returns (body, (status, error) or None)."""
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return None, (400, {"ok": False, "error": "Invalid Content-Length."})
+        if length < 0 or length > MAX_BODY:
+            return None, (413, {"ok": False, "error": "Request body is too large."})
+        raw = self.rfile.read(length) if length else b""
+        if not raw.strip():
+            return {}, None
+        try:
+            body = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            return None, (400, {"ok": False, "error": "Body must be valid JSON."})
+        if not isinstance(body, dict):
+            return None, (400, {"ok": False, "error": "Body must be a JSON object."})
+        return body, None
+
     def do_GET(self):
         url = urlparse(self.path)
-        if url.path == "/":
-            page = (HERE / "index.html").read_bytes()
-            self.reply(200, "text/html; charset=utf-8", page)
-        elif url.path == "/stream":
-            want = (parse_qs(url.query).get("run") or ["latest"])[0]
+        path = url.path
+        try:
+            if path == "/":
+                page = (HERE / "index.html").read_bytes()
+                self.reply(200, "text/html; charset=utf-8", page)
+            elif path == "/stream":
+                want = (parse_qs(url.query).get("run") or ["latest"])[0]
+                try:
+                    self.stream(want)
+                except (BrokenPipeError, ConnectionError, OSError):
+                    pass
+            elif path == "/api/state":
+                self.reply_json(200, state_payload(self.server))
+            elif path == "/api/models":
+                query = parse_qs(url.query)
+                refresh = (query.get("refresh") or [""])[0] in ("1", "true", "yes")
+                self.reply_json(200, self.server.models_payload(refresh=refresh))
+            elif path == "/api/session":
+                info = self.server.session.status()
+                self.reply_json(200, {"ok": True, **info})
+            elif path == "/api/session/log":
+                self.reply_json(200, session_log(self.server))
+            elif path.startswith("/api/"):
+                self.reply_json(404, {"ok": False, "error": "Not found."})
+            else:
+                self.reply(404, "text/plain", b"Not found")
+        except (BrokenPipeError, ConnectionError):
+            pass
+        except Exception as exc:  # keep the page's API responses JSON
             try:
-                self.stream(want)
-            except (BrokenPipeError, ConnectionError, OSError):
+                self.reply_json(500, {"ok": False, "error": f"Server error: {exc}"})
+            except OSError:
                 pass
-        else:
-            self.reply(404, "text/plain", b"Not found")
+
+    def do_POST(self):
+        url = urlparse(self.path)
+        path = url.path
+        if path not in (
+            "/api/settings",
+            "/api/session/start",
+            "/api/session/stop",
+            "/api/ask",
+        ):
+            self.reply_json(404, {"ok": False, "error": "Not found."})
+            return
+        body, bad = self.read_json()
+        if bad:
+            self.reply_json(bad[0], bad[1])
+            return
+        server = self.server
+        try:
+            if path == "/api/settings":
+                status, payload = self._post_settings(server, body)
+            elif path == "/api/session/start":
+                status, payload = server.session.start(body)
+            elif path == "/api/session/stop":
+                status, payload = server.session.stop()
+            else:
+                status, payload = ask_run(server, body)
+        except Exception as exc:
+            status, payload = 500, {"ok": False, "error": f"Server error: {exc}"}
+        try:
+            self.reply_json(status, payload)
+        except (BrokenPipeError, ConnectionError):
+            pass
+
+    def _post_settings(self, server, body):
+        try:
+            patch = validate_patch(body)
+        except SettingsError as exc:
+            return 400, {"ok": False, "error": str(exc)}
+        merged = dict(server.settings())
+        merged.update(patch)
+        if patch:
+            try:
+                write_settings(merged, server.data_dir)
+            except OSError as exc:
+                return 500, {"ok": False, "error": f"Could not write settings: {exc}"}
+        return 200, {"ok": True, "settings": merged}
 
     def send(self, payload):
         self.wfile.write(b"data: " + json.dumps(payload).encode() + b"\n\n")
@@ -228,8 +1045,8 @@ def code_compiles(folder=HERE):
     """False while an edit is half saved, so a restart never lands on broken code."""
     try:
         for name in CODE:
-            compile((folder / name).read_text(), name, "exec")
-    except (OSError, SyntaxError):
+            compile((folder / name).read_text(encoding="utf-8"), name, "exec")
+    except (OSError, SyntaxError, UnicodeDecodeError):
         return False
     return True
 
@@ -261,8 +1078,28 @@ def resolve(name, roots):
     raise SystemExit(f"No run named {name!r} in {', '.join(map(str, roots))}.")
 
 
-def main():
-    parser = argparse.ArgumentParser(description="GPT-Live dashboard, display only.")
+def _keep_argv(argv, port):
+    keep = [a for a in argv if a != "--no-open"]
+    if "--port" not in keep:
+        keep += ["--port", str(port)]
+    return keep + ["--no-open"]
+
+
+def _reload_in_place(argv):
+    """Run this server again in the same process with freshly loaded code (Windows)."""
+    import importlib
+    import runpy
+
+    sys.argv = [sys.argv[0], *argv]
+    module = sys.modules.get("fold")
+    if module is not None:
+        importlib.reload(module)
+    runpy.run_path(str(Path(__file__).resolve()), run_name="__main__")
+
+
+def run_once(argv):
+    """Run one server instance. Returns (port, restart_requested)."""
+    parser = argparse.ArgumentParser(description="GPT-Live dashboard and control surface.")
     parser.add_argument("--runs", type=Path, default=RUNS, help="folder of run folders")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--no-open", action="store_true", help="do not open a browser")
@@ -272,7 +1109,7 @@ def main():
         "--backend-model",
         help="backend model to assume for runs recorded without a config event",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.speed <= 0:
         raise SystemExit("Speed must be above 0.")
     roots = [args.runs.expanduser().resolve()]
@@ -327,12 +1164,22 @@ def main():
         server.server_close()
         if folder:
             shutil.rmtree(folder, ignore_errors=True)  # only this replay's copy
-    if restart.is_set():
+    return server.server_address[1], restart.is_set()
+
+
+def main():
+    argv = list(sys.argv[1:])
+    while True:
+        port, restart = run_once(argv)
+        if not restart:
+            return
         print("Dashboard code changed. Restarting.", flush=True)
-        keep = [a for a in sys.argv[1:] if a != "--no-open"]
-        if "--port" not in keep:
-            keep += ["--port", str(server.server_address[1])]
-        os.execv(sys.executable, [sys.executable, sys.argv[0], *keep, "--no-open"])
+        keep = _keep_argv(argv, port)
+        if os.name == "nt":
+            # Windows has no exec: reload the modules and main() in this same process.
+            _reload_in_place(keep)
+            return
+        os.execv(sys.executable, [sys.executable, sys.argv[0], *keep])
 
 
 if __name__ == "__main__":

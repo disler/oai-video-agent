@@ -1,5 +1,6 @@
 import asyncio
 import io
+import sys
 import time
 import unittest
 from pathlib import Path
@@ -181,7 +182,9 @@ class ResetTests(unittest.IsolatedAsyncioTestCase):
 
     def left(self):
         return sorted(
-            str(p.relative_to(self.runs)) for p in self.runs.rglob("*") if p.is_file()
+            p.relative_to(self.runs).as_posix()
+            for p in self.runs.rglob("*")
+            if p.is_file()
         )
 
     async def test_reset_frees_the_names_and_clears_scratch_work(self):
@@ -271,6 +274,7 @@ class LimitTests(unittest.TestCase):
 
 
 class TerminalTests(unittest.TestCase):
+    @unittest.skipIf(sys.platform == "win32", "POSIX pty/termios test")
     def test_reading_typed_input_leaves_stdout_blocking(self):
         """In a terminal, stdin and stdout are one open file. Reading stdin through the event
         loop made stdout non-blocking, and a long print then failed with BlockingIOError."""

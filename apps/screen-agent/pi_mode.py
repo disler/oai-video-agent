@@ -10,6 +10,7 @@ import json
 import os
 import shutil
 import signal
+import subprocess
 import time
 from collections import deque
 from pathlib import Path
@@ -17,6 +18,7 @@ from pathlib import Path
 from agents import (
     LIMIT,
     OPERATOR_PROMPT,
+    ROOT,
     STEER_SKILL,
     clip,
     limit_reached,
@@ -25,6 +27,30 @@ from agents import (
 )
 
 DIALOGS = {"select", "confirm", "input", "editor"}
+
+
+def launch_command(command):
+    """Adapt a command for Windows ``create_subprocess_exec``.
+
+    npm installs ``pi`` as ``pi.cmd`` on Windows, and ``CreateProcess`` cannot run a
+    batch file directly. Run it through ``cmd.exe /c`` with a properly quoted command
+    line; executables (including the test fake Python) are launched as before.
+    """
+    if os.name != "nt" or not command:
+        return list(command)
+    resolved = shutil.which(command[0])
+    if not resolved:
+        return list(command)
+    tail = [resolved, *map(str, command[1:])]
+    if resolved.lower().endswith((".cmd", ".bat")):
+        return ["cmd.exe", "/d", "/s", "/c", subprocess.list2cmdline(tail)]
+    return tail
+
+
+def _process_kwargs():
+    if os.name == "nt":
+        return {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}
+    return {"start_new_session": True}
 
 
 async def check():
@@ -53,6 +79,8 @@ def pi_command(name, sessions):
         str(STEER_SKILL),
     ]
     if model := os.environ.get("PI_AGENT_MODEL"):
+        if provider := os.environ.get("PI_AGENT_PROVIDER"):
+            command += ["--provider", provider]
         command += ["--model", model]
     return command
 
@@ -203,13 +231,17 @@ class Agents:
         cwd.mkdir(parents=True, exist_ok=True)
         home.mkdir(parents=True, exist_ok=True)
         agent = Agent(key, task, cwd, home / "events.jsonl")
+        env = os.environ.copy()
+        if os.name == "nt" and not env.get("STEER_CLI"):
+            env["STEER_CLI"] = str(ROOT / "apps" / "steer" / "steer_windows.py")
         agent.proc = await asyncio.create_subprocess_exec(
-            *self.command(key, self.folder / "sessions"),
-            cwd=cwd,
+            *launch_command(self.command(key, self.folder / "sessions")),
+            cwd=str(cwd),
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            start_new_session=True,
+            env=env,
+            **_process_kwargs(),
         )
         self.agents[key] = agent
         agent.tasks = [
@@ -435,16 +467,29 @@ class Agents:
                 await self.send(agent, {"type": "abort"}, 5)
             except (RuntimeError, TimeoutError):
                 pass
-            proc.stdin.close()
-            for stop in (
-                None,
-                proc.terminate,
-                lambda: os.killpg(proc.pid, signal.SIGKILL),
-            ):
+            try:
+                proc.stdin.close()
+            except Exception:
+                pass
+
+            def kill_tree():
+                if os.name == "nt":
+                    subprocess.run(
+                        ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                        capture_output=True,
+                        timeout=10,
+                        check=False,
+                    )
+                    if proc.returncode is None:
+                        proc.kill()
+                else:
+                    os.killpg(proc.pid, signal.SIGKILL)
+
+            for stop in (None, proc.terminate, kill_tree):
                 if stop:
                     try:
                         stop()
-                    except ProcessLookupError:
+                    except (ProcessLookupError, OSError):
                         break
                 try:
                     async with asyncio.timeout(5):

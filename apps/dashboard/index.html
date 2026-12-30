@@ -29,7 +29,7 @@ body {
     var(--page);
   color: var(--ink);
   font: 16px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
-  display: grid; grid-template-rows: auto auto minmax(0, 1fr); gap: 10px;
+  display: grid; grid-template-rows: auto auto auto minmax(0, 1fr); gap: 10px;
   padding: 10px; height: 100vh; overflow: hidden;
 }
 .panel {
@@ -102,8 +102,47 @@ select {
 #timeline text { fill: var(--muted); font-size: 16px; font-variant-numeric: tabular-nums; }
 #timeline .name { fill: var(--ink2); font-size: 16px; }
 
+/* control panel: models, session, ask */
+.control { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.control .row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 12px; min-width: 0; }
+.control .field { display: flex; flex-direction: column; gap: 3px; font-size: 16px; color: var(--muted); min-width: 0; }
+.control .field.check { flex-direction: row; align-items: center; gap: 6px; color: var(--ink2); padding-bottom: 6px; }
+.control input[type="text"], .control input[type="number"], .control select {
+  background: var(--raised); color: var(--ink); border: 1px solid var(--border); border-radius: 8px;
+  font: inherit; font-size: 16px; padding: 5px 8px; min-width: 0;
+}
+.control input[type="text"] { width: 190px; }
+.control input[type="number"] { width: 92px; }
+.control select { max-width: 250px; }
+.control input:focus, .control select:focus { outline: 1px solid var(--person); outline-offset: 0; }
+.control .pair { display: flex; gap: 6px; align-items: center; }
+.control .pair select { max-width: 220px; }
+.control .pair input { width: 170px; }
+.control input[type="checkbox"] { width: 18px; height: 18px; margin: 0; accent-color: var(--good); }
+.control .omni { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; flex: 1 1 320px; min-height: 34px; color: var(--ink2); min-width: 0; }
+.control .omni .dot { margin-right: 0; }
+.control .ask input[type="text"] { flex: 1 1 260px; width: auto; max-width: none; }
+.control .status.msg { margin-left: auto; color: var(--muted); overflow-wrap: anywhere; }
+.control .status.msg.fine { color: var(--good); }
+.control .status.msg.bad { color: var(--critical); }
+.btn {
+  background: var(--raised); color: var(--ink); border: 1px solid var(--border); border-radius: 8px;
+  font: inherit; font-size: 16px; font-weight: 600; padding: 5px 12px; cursor: pointer; white-space: nowrap;
+}
+.btn:hover:not(:disabled) { background: #30343e; }
+.btn:disabled { opacity: .45; cursor: default; }
+.btn.primary { background: #1f4f86; border-color: #2f6db5; }
+.btn.primary:hover:not(:disabled) { background: #275f9f; }
+.btn.quick { font-family: var(--mono); font-weight: 500; }
+.btn.link { background: none; border: 0; padding: 2px 4px; color: #6aa7f0; text-decoration: underline; font-weight: 400; }
+#logTail {
+  margin: 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: 9px; background: var(--code);
+  color: var(--ink2); font: 16px/1.45 var(--mono); max-height: 180px; overflow: auto;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+
 /* columns. A column scrolls when the window is too short for its sections */
-main { display: grid; grid-template-columns: clamp(360px, 25vw, 480px) minmax(0, 1fr) clamp(360px, 25vw, 480px); gap: 10px; min-height: 0; }
+main { display: grid; grid-template-columns: clamp(360px, 25vw, 480px) minmax(0, 1fr) clamp(360px, 25vw, 480px); gap: 10px; min-height: 0; position: relative; }
 .col { display: flex; flex-direction: column; gap: 10px; min-height: 0; min-width: 0; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--axis) transparent; }
 .col > .panel { flex: none; }
 .grow { flex: 1 1 0; }
@@ -166,7 +205,8 @@ tr.error td { color: var(--ink); }
 .stream .error .x { color: var(--ink); }
 .counts { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; }
 .counts span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink2); }
-#empty { position: fixed; inset: 0; display: none; place-items: center; background: var(--page); text-align: center; color: var(--ink2); font-size: 18px; line-height: 1.7; }
+/* The empty message covers only the main area, so the header, timeline and Control panel stay usable. */
+#empty { position: absolute; inset: 0; z-index: 5; display: none; place-items: center; background: rgba(7,8,10,.94); border: 1px solid var(--border); border-radius: 12px; text-align: center; color: var(--ink2); font-size: 18px; line-height: 1.7; }
 #empty code { font-family: var(--mono); color: var(--ink); background: var(--raised); padding: 1px 6px; border-radius: 4px; }
 </style>
 </head>
@@ -184,6 +224,61 @@ tr.error td { color: var(--ink); }
   <select id="runs" title="Run shown"></select>
   <span id="link" class="dim" title="Connection to the dashboard server">●</span>
 </header>
+
+<section class="panel" id="control">
+  <h2>Control</h2>
+  <div class="control">
+    <div class="row">
+      <div class="omni" title="OmniRoute model catalog">
+        <span id="omniDot" class="dot"></span><span id="omniText">OmniRoute: checking…</span>
+        <button type="button" class="btn" id="refreshModels">Refresh models</button>
+        <span id="freefallNote" class="dim"></span>
+      </div>
+      <label class="field">Live model
+        <span class="pair">
+          <select id="liveModel" aria-label="Live model"></select>
+          <input id="liveModelInput" type="text" maxlength="200" placeholder="auto/best-free" spellcheck="false" autocomplete="off">
+        </span>
+      </label>
+      <label class="field">Backend model
+        <span class="pair">
+          <select id="backendModel" aria-label="Backend model"></select>
+          <input id="backendModelInput" type="text" maxlength="200" placeholder="auto/best-free" spellcheck="false" autocomplete="off">
+        </span>
+      </label>
+      <label class="field">Agent model
+        <input id="agentModelInput" type="text" maxlength="200" placeholder="empty = session model" spellcheck="false" autocomplete="off">
+      </label>
+      <span id="modelMsg" class="status msg"></span>
+    </div>
+    <div class="row">
+      <label class="field">Target
+        <input id="targetInput" type="text" maxlength="200" placeholder="display">
+      </label>
+      <label class="field">Minutes
+        <input id="minutesInput" type="number" min="1" max="120" step="1">
+      </label>
+      <label class="field check"><input id="voiceInput" type="checkbox"> Voice</label>
+      <label class="field">Agents
+        <select id="agentModeInput"><option value="pi">pi</option><option value="herdr">herdr</option></select>
+      </label>
+      <button type="button" class="btn primary" id="startBtn">Start session</button>
+      <button type="button" class="btn" id="stopBtn">Stop</button>
+      <span id="sessionInfo" class="status"></span>
+      <button type="button" class="btn link" id="logBtn" hidden>View log tail</button>
+      <span id="sessionMsg" class="status msg"></span>
+    </div>
+    <div class="row ask">
+      <input id="askInput" type="text" maxlength="1000" placeholder="Ask or type a command into the running session…" autocomplete="off">
+      <button type="button" class="btn primary" id="askBtn">Send</button>
+      <button type="button" class="btn quick" data-ask="/explain">/explain</button>
+      <button type="button" class="btn quick" data-ask="/changes">/changes</button>
+      <button type="button" class="btn quick" data-ask="/next">/next</button>
+      <span id="askMsg" class="status msg"></span>
+    </div>
+    <pre id="logTail" hidden></pre>
+  </div>
+</section>
 
 <section class="panel" id="timeline">
   <h2>Last 90 seconds <span id="range"></span></h2>
@@ -207,9 +302,8 @@ tr.error td { color: var(--ink); }
     <section class="panel"><h2>Reasoning model <span>backend</span></h2><dl id="backend"></dl></section>
     <section class="panel grow"><h2>Agents <span id="agentcount"></span></h2><div class="fill"><table id="agents"></table></div></section>
   </div>
+  <div id="empty"></div>
 </main>
-
-<div id="empty"></div>
 
 <script>
 const $ = (id) => document.getElementById(id);
@@ -387,12 +481,14 @@ function timeline(tl) {
 function render(s) {
   const empty = $("empty");
   if (!s.run) {
+    liveState = null;
     empty.style.display = "grid";
-    empty.innerHTML = `<div>No runs found in<br><code>${esc(s.where || "")}</code><br>Start a session with <code>just agent live</code><br>or play a recorded one with <code>just dash replay</code>.</div>`;
+    empty.innerHTML = `<div>No runs found in<br><code>${esc(s.where || "")}</code><br>Pick models above and press <b>Start session</b>,<br>or play a recorded one with <code>just dash replay</code>.</div>`;
     return;
   }
   empty.style.display = "none";
   const se = s.session, [icon, word] = STATES[se.state] || STATES.connecting;
+  liveState = se.state;
   put("state", `<i>${icon}</i><span>${word}</span>`);
   $("state").className = "pill " + se.state;
   $("state").title = maskRunIds(se.error) || (se.state === "stalled" ? `No events for ${Math.round(s.quiet)} s and no close event.` : "");
@@ -411,6 +507,7 @@ function render(s) {
   const left = se.limit_seconds ? Math.max(0, se.limit_seconds - se.clock) : null;
   put("session", rows([
     ["Live model", esc(se.live_model || "?")],
+    se.local_loop && ["Billing", "local free loop"],
     ["Started", se.wall ? new Date(se.wall * 1000).toLocaleTimeString() : none("not recorded")],
     left != null && ["Time limit", clock(se.limit_seconds) + (se.state === "live" ? `, ${clock(left)} left` : "")],
     ["Screen frames sent", `${int(se.frames)}${se.fps ? ` <span class="dim">${se.fps}/s</span>` : ""}`],
@@ -425,6 +522,8 @@ function render(s) {
     ["Delegation", esc(m.delegation || "?")],
     ["Input", esc(m.input || "?")],
     ["Sharing", esc(m.target || "?"), m.target],
+    m.provider && ["Provider", esc(m.provider)],
+    m.local_loop && ["Loop", "local (free)"],
   ])}</dl>` : none("This run was recorded without a config event."));
 
   // An older running server sends names only. Show those until it restarts.
@@ -475,8 +574,9 @@ function render(s) {
     <div class="split" role="img" aria-label="Live ${share(c.live)}, backend ${share(c.backend)}">${
       c.total > 0 ? `<b style="flex:${Math.max(1, c.live / c.total * 1000)};background:var(--model)" title="GPT-Live ${money(c.live)}, ${share(c.live)}"></b>` +
         (c.backend ? `<b style="flex:${Math.max(1, c.backend / c.total * 1000)};background:var(--backend)" title="Backend ${money(c.backend)}, ${share(c.backend)}"></b>` : "") : `<b style="flex:1;background:var(--grid)"></b>`}</div>
-    <div class="billing ${c.billing || "none"}" title="GPT-Live bills by the minute: $${(c.active_rate ?? 0.07).toFixed(2)} active with video, $${(c.standby_rate ?? 0.02).toFixed(2)} in standby">${
-      c.billing === "standby" ? `<span class="dot" style="--c:var(--person)"></span>Billing now: standby, $${c.standby_rate.toFixed(2)} a minute`
+    <div class="billing ${c.local_loop ? "none" : (c.billing || "none")}" title="${c.local_loop ? "Local loop: GPT-Live costs nothing" : `GPT-Live bills by the minute: $${(c.active_rate ?? 0.07).toFixed(2)} active with video, $${(c.standby_rate ?? 0.02).toFixed(2)} in standby`}">${
+      c.local_loop ? `<span class="dot" style="--c:var(--good)"></span>Local loop: GPT-Live is free`
+      : c.billing === "standby" ? `<span class="dot" style="--c:var(--person)"></span>Billing now: standby, $${c.standby_rate.toFixed(2)} a minute`
       : c.billing === "active" ? `<span class="dot" style="--c:var(--model)"></span>Billing now: active audio + video, $${c.active_rate.toFixed(2)} a minute`
       : c.billing === undefined ? "" : "Not billing: the session has ended"}</div>
     <div class="legend num">
@@ -522,6 +622,337 @@ function connect() {
 }
 $("runs").onchange = (e) => { want = e.target.value; shown.runs = null; e.target.blur(); connect(); };
 addEventListener("resize", () => { if (latest && latest.run) { shown.lanes = null; render(latest); } });
+
+// ---- Control panel: OmniRoute models, shared settings, session lifecycle, ask ----
+let serverState = null, liveState = null, models = [], modelsLoaded = false;
+let modelsVersion = 0, modelsBusy = false, lastOmniOk = null;
+let sessionView = null, stateBusy = false, stateQueued = false;
+let omniView = { checked: false, ok: false, count: 0, error: "", base_url: "" };
+const dirty = new Set();
+const OPTION_CACHE = new Map();
+
+function setMsg(id, text, cls) {
+  const el = $(id);
+  el.textContent = text || "";
+  el.className = "status msg" + (cls ? " " + cls : "");
+}
+function isLiveNow() {
+  return Boolean((sessionView && sessionView.running) || liveState === "live" || liveState === "standby");
+}
+function renderOmni() {
+  const dot = $("omniDot"), text = $("omniText");
+  if (!omniView.checked) {
+    dot.style.setProperty("--c", "var(--muted)");
+    text.textContent = "OmniRoute: checking…";
+    text.title = "";
+  } else if (omniView.ok) {
+    dot.style.setProperty("--c", "var(--good)");
+    text.textContent = `OmniRoute: ${int(omniView.count)} models`;
+    text.title = omniView.base_url || "";
+  } else {
+    dot.style.setProperty("--c", "var(--critical)");
+    text.textContent = "OmniRoute: offline" + (omniView.error ? ` — ${omniView.error}` : "");
+    text.title = omniView.base_url || "";
+  }
+}
+function modelGroup(m) {
+  const id = String(m.id || ""), provider = String(m.provider || "").toLowerCase(), low = id.toLowerCase();
+  if (m.free && m.auto) return "routers";
+  if (m.free) return "free";
+  if (provider === "ollama" || low.includes("ollama")) return "local";
+  return "all";
+}
+const MODEL_GROUPS = [["routers", "Free routers"], ["free", "Free models"], ["local", "Local Ollama"], ["all", "All models"]];
+function modelOptions(current) {
+  const key = modelsVersion + "|" + (current || "");
+  if (OPTION_CACHE.has(key)) return OPTION_CACHE.get(key);
+  const buckets = { routers: [], free: [], local: [], all: [] };
+  for (const m of models) buckets[modelGroup(m)].push(m);
+  // The rest is capped so the page stays quick; the selected id is always offered.
+  const rest = buckets.all.slice(0, 400);
+  const shown = new Set([...buckets.routers, ...buckets.free, ...buckets.local, ...rest].map((m) => String(m.id)));
+  if (current && !shown.has(current)) rest.push({ id: current });
+  let html = "";
+  for (const [bucket, label] of MODEL_GROUPS) {
+    const items = bucket === "all" ? rest : buckets[bucket];
+    if (!items.length) continue;
+    const total = bucket === "all" && buckets.all.length > 400 ? `first 400 of ${int(buckets.all.length)}` : int(items.length);
+    html += `<optgroup label="${esc(`${label} (${total})`)}">` +
+      items.map((m) => `<option value="${esc(m.id)}">${esc(m.id)}</option>`).join("") + "</optgroup>";
+  }
+  if (OPTION_CACHE.size > 40) OPTION_CACHE.clear();
+  OPTION_CACHE.set(key, html);
+  return html;
+}
+function fillModelSelect(sel, current) {
+  if (document.activeElement === sel) return; // the user has the list open
+  const html = modelOptions(current);
+  if (sel.dataset.html !== html) {
+    sel.innerHTML = html;
+    sel.dataset.html = html;
+  }
+  if (current && sel.value !== current) {
+    if (![...sel.options].some((o) => o.value === current)) {
+      sel.innerHTML = html;
+      sel.dataset.html = html;
+    }
+    sel.value = current;
+  }
+}
+function syncSettings(settings, force) {
+  const put = (id, value, key) => {
+    const el = $(id);
+    if (!force && (document.activeElement === el || dirty.has(key))) return;
+    if (el.type === "checkbox") { el.checked = Boolean(value); return; }
+    const text = value == null ? "" : String(value);
+    if (el.value !== text) el.value = text;
+  };
+  put("liveModelInput", settings.live_model, "live_model");
+  put("backendModelInput", settings.backend_model, "backend_model");
+  put("agentModelInput", settings.agent_model, "agent_model");
+  put("targetInput", settings.target, "target");
+  put("minutesInput", settings.minutes, "minutes");
+  put("voiceInput", settings.voice, "voice");
+  const mode = $("agentModeInput");
+  if (settings.agent_mode && (force || document.activeElement !== mode)) mode.value = settings.agent_mode;
+  fillModelSelect($("liveModel"), dirty.has("live_model") ? $("liveModelInput").value.trim() : settings.live_model);
+  fillModelSelect($("backendModel"), dirty.has("backend_model") ? $("backendModelInput").value.trim() : settings.backend_model);
+}
+function renderSession(s) {
+  const box = $("sessionInfo");
+  if (s.running) {
+    box.innerHTML = `<span class="dot" style="--c:var(--good)"></span>Running` +
+      (s.pid != null ? ` · pid ${esc(s.pid)}` : "") + (s.run_id ? ` · ${esc(sessionLabel(s.run_id))}` : "");
+  } else if (s.pid != null) {
+    const code = s.exit_code == null ? "" : ` (exit code ${esc(s.exit_code)})`;
+    box.innerHTML = `<span class="dot" style="--c:${s.exit_code ? "var(--critical)" : "var(--muted)"}"></span>Stopped${code}` +
+      (s.run_id ? ` · ${esc(sessionLabel(s.run_id))}` : "");
+  } else {
+    box.innerHTML = `<span class="dim">No dashboard session running</span>`;
+  }
+  box.title = maskRunIds(s.message || "");
+  $("startBtn").disabled = Boolean(s.running);
+  $("logBtn").hidden = !(s.pid != null || s.message);
+  if (!s.running && s.pid != null && s.message) setMsg("sessionMsg", maskRunIds(s.message), s.exit_code ? "bad" : "");
+}
+function applyState(st) {
+  serverState = st;
+  syncSettings(st.settings || {});
+  const omni = st.omni || {};
+  omniView = { checked: true, ok: Boolean(omni.ok), count: omni.model_count || 0, error: omni.error || "", base_url: omni.base_url || "" };
+  renderOmni();
+  if (omni.ok && (!modelsLoaded || lastOmniOk === false) && !modelsBusy) fetchModels(false, true);
+  lastOmniOk = Boolean(omni.ok);
+  const ff = st.freefall || {};
+  $("freefallNote").textContent = ff.present ? "Freefall: installed" : "Freefall: not found";
+  sessionView = st.session || {};
+  renderSession(sessionView);
+}
+async function pollState() {
+  if (stateBusy) { stateQueued = true; return; }
+  stateBusy = true;
+  try {
+    const response = await fetch("/api/state");
+    const st = await response.json();
+    if (st && st.ok) applyState(st);
+  } catch (err) {
+    omniView = { ...omniView, checked: true, ok: false, error: "dashboard unreachable" };
+    renderOmni();
+  } finally {
+    stateBusy = false;
+    if (stateQueued) { stateQueued = false; pollState(); }
+  }
+}
+async function fetchModels(refresh, quiet) {
+  if (modelsBusy) return;
+  modelsBusy = true;
+  if (refresh) {
+    $("refreshModels").disabled = true;
+    if (!quiet) $("omniText").textContent = "OmniRoute: refreshing…";
+    else $("omniText").textContent = "OmniRoute: checking…";
+  }
+  try {
+    const response = await fetch("/api/models" + (refresh ? "?refresh=1" : ""));
+    const data = await response.json();
+    const next = Array.isArray(data.models) ? data.models : [];
+    const before = models.map((m) => m.id).join("\n"), after = next.map((m) => m.id).join("\n");
+    if (before !== after) modelsVersion++;
+    models = next;
+    modelsLoaded = true;
+    omniView = data.ok
+      ? { checked: true, ok: true, count: next.length, error: "", base_url: data.base_url || "" }
+      : { checked: true, ok: false, count: next.length, error: data.error || "offline", base_url: data.base_url || (serverState && serverState.omni ? serverState.omni.base_url : "") };
+    renderOmni();
+    if (serverState && serverState.settings) syncSettings(serverState.settings);
+  } catch (err) {
+    modelsLoaded = true;
+    omniView = { checked: true, ok: false, count: 0, error: "dashboard unreachable", base_url: "" };
+    renderOmni();
+  } finally {
+    modelsBusy = false;
+    $("refreshModels").disabled = false;
+  }
+}
+async function saveSettings(patch, where) {
+  where = where || "modelMsg";
+  setMsg(where, "Saving…", "");
+  try {
+    const response = await fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch) });
+    const data = await response.json();
+    if (!data.ok) { setMsg(where, data.error || "Could not save settings.", "bad"); return false; }
+    if (data.settings) {
+      if (!serverState) serverState = { ok: true };
+      serverState.settings = data.settings;
+      syncSettings(data.settings);
+    }
+    setMsg(where, "Saved" + (isLiveNow() ? " — applies next turn" : ""), "fine");
+    pollState();
+    return true;
+  } catch (err) {
+    setMsg(where, "Dashboard unreachable", "bad");
+    return false;
+  }
+}
+async function saveField(key, field, value, where) {
+  const ok = await saveSettings({ [field]: value }, where || "modelMsg");
+  if (ok) {
+    dirty.delete(key);
+    if (serverState && serverState.settings) syncSettings(serverState.settings);
+  }
+  return ok;
+}
+async function startSession() {
+  const target = $("targetInput").value.trim();
+  const minutes = Number($("minutesInput").value);
+  if (!target) { setMsg("sessionMsg", "Target cannot be empty.", "bad"); return; }
+  if (!Number.isFinite(minutes) || minutes < 1 || minutes > 120) { setMsg("sessionMsg", "Minutes must be 1 to 120.", "bad"); return; }
+  const body = {
+    live_model: $("liveModelInput").value.trim(),
+    backend_model: $("backendModelInput").value.trim(),
+    agent_model: $("agentModelInput").value.trim(),
+    target, minutes, voice: $("voiceInput").checked, agent_mode: $("agentModeInput").value,
+  };
+  setMsg("sessionMsg", "Starting…", "");
+  $("startBtn").disabled = true;
+  try {
+    const response = await fetch("/api/session/start", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const data = await response.json();
+    if (!data.ok) {
+      setMsg("sessionMsg", data.error || "Could not start the session.", "bad");
+      pollState();
+      return;
+    }
+    for (const key of ["live_model", "backend_model", "agent_model", "target", "minutes", "voice", "agent_mode"]) dirty.delete(key);
+    setMsg("sessionMsg", `Started pid ${data.pid}` + (data.run_id ? ` · ${sessionLabel(data.run_id)}` : ""), "fine");
+    if (want !== "latest") { want = "latest"; shown.runs = null; connect(); }
+    pollState();
+  } catch (err) {
+    setMsg("sessionMsg", "Dashboard unreachable", "bad");
+    $("startBtn").disabled = false;
+  }
+}
+async function stopSession() {
+  setMsg("sessionMsg", "Stopping…", "");
+  try {
+    const response = await fetch("/api/session/stop", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    const data = await response.json();
+    if (!data.ok) setMsg("sessionMsg", data.error || "Could not stop the session.", "bad");
+    else setMsg("sessionMsg", data.message || (data.stopped ? "Stop sent." : "Nothing to stop."), data.stopped ? "fine" : "");
+    pollState();
+  } catch (err) {
+    setMsg("sessionMsg", "Dashboard unreachable", "bad");
+  }
+}
+async function sendAsk(text, clearInput) {
+  const value = String(text ?? "").trim();
+  if (!value) { setMsg("askMsg", "Type a message first.", "bad"); return false; }
+  if (value.length > 1000) { setMsg("askMsg", "Keep it to 1000 characters.", "bad"); return false; }
+  const body = { text: value };
+  if (want !== "latest") body.run = want;
+  setMsg("askMsg", "Sending…", "");
+  try {
+    const response = await fetch("/api/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const data = await response.json();
+    if (!data.ok) { setMsg("askMsg", data.error || "Could not send.", "bad"); return false; }
+    setMsg("askMsg", "Sent to " + sessionLabel(data.run), "fine");
+    if (clearInput) $("askInput").value = "";
+    return true;
+  } catch (err) {
+    setMsg("askMsg", "Dashboard unreachable", "bad");
+    return false;
+  }
+}
+function onEnterBlur(el) {
+  el.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); el.blur(); } });
+}
+function wireModel(selectId, inputId, field) {
+  const sel = $(selectId), input = $(inputId);
+  sel.addEventListener("change", () => {
+    if (!sel.value) return;
+    input.value = sel.value;
+    dirty.delete(field);
+    saveField(field, field, sel.value);
+  });
+  input.addEventListener("input", () => dirty.add(field));
+  input.addEventListener("change", () => {
+    const value = input.value.trim();
+    if (input.value !== value) input.value = value;
+    if (!value) { setMsg("modelMsg", field + " cannot be empty.", "bad"); return; }
+    saveField(field, field, value);
+  });
+  onEnterBlur(input);
+}
+function wireSessionField(id, key, field, where, transform) {
+  const el = $(id);
+  el.addEventListener("input", () => { if (!dirty.has(key)) dirty.add(key); });
+  el.addEventListener("change", () => {
+    let value = transform ? transform(el.value) : el.value;
+    if (typeof value === "string" && el.value !== value) el.value = value;
+    saveField(key, field, value, where);
+  });
+  onEnterBlur(el);
+}
+function initControl() {
+  wireModel("liveModel", "liveModelInput", "live_model");
+  wireModel("backendModel", "backendModelInput", "backend_model");
+  wireSessionField("agentModelInput", "agent_model", "agent_model", "modelMsg", (v) => v.trim());
+  wireSessionField("targetInput", "target", "target", "sessionMsg", (v) => v.trim());
+  const minutes = $("minutesInput");
+  minutes.addEventListener("input", () => dirty.add("minutes"));
+  minutes.addEventListener("change", () => {
+    const value = Number(minutes.value);
+    if (!Number.isFinite(value)) { setMsg("sessionMsg", "Minutes must be a number from 1 to 120.", "bad"); return; }
+    saveField("minutes", "minutes", value, "sessionMsg");
+  });
+  $("voiceInput").addEventListener("change", () => saveField("voice", "voice", $("voiceInput").checked, "sessionMsg"));
+  $("agentModeInput").addEventListener("change", () => saveField("agent_mode", "agent_mode", $("agentModeInput").value, "sessionMsg"));
+  $("refreshModels").onclick = () => fetchModels(true);
+  $("startBtn").onclick = startSession;
+  $("stopBtn").onclick = stopSession;
+  $("askBtn").onclick = () => sendAsk($("askInput").value, true);
+  $("askInput").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); sendAsk($("askInput").value, true); } });
+  for (const button of document.querySelectorAll("[data-ask]")) {
+    button.addEventListener("click", () => sendAsk(button.dataset.ask, false));
+  }
+  $("logBtn").onclick = async () => {
+    const pre = $("logTail");
+    if (!pre.hidden) { pre.hidden = true; $("logBtn").textContent = "View log tail"; return; }
+    try {
+      const response = await fetch("/api/session/log");
+      const data = await response.json();
+      if (!data.ok) { setMsg("sessionMsg", data.error || "No log yet.", "bad"); return; }
+      pre.textContent = data.text || "(the log is empty)";
+      pre.hidden = false;
+      $("logBtn").textContent = "Hide log tail";
+      pre.scrollTop = pre.scrollHeight;
+    } catch (err) {
+      setMsg("sessionMsg", "Dashboard unreachable", "bad");
+    }
+  };
+}
+initControl();
+pollState();
+setInterval(pollState, 3000);
 connect();
 </script>
 </body>

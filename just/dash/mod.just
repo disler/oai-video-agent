@@ -1,7 +1,7 @@
 set working-directory := "../../apps/dashboard"
 set windows-shell := ["powershell.exe", "-NoLogo", "-Command"]
 
-# Open the display-only dashboard on the newest run
+# Open the dashboard and control surface on the newest run
 [default]
 serve *args:
     uv run --no-project python server.py {{ args }}

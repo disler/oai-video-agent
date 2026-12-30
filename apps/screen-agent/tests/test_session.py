@@ -218,6 +218,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.session.failure.done())
 
 
+@unittest.skipIf(sys.platform == "win32", "herdr uses Unix domain sockets")
 class HerdrSessionTests(unittest.IsolatedAsyncioTestCase):
     """The default mode. The session talks to a stand-in herdr server."""
 

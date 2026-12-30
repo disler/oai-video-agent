@@ -1,6 +1,7 @@
 import asyncio
 import os
 import re
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -28,6 +29,7 @@ from herdr_mode import (
 )
 
 
+@unittest.skipIf(sys.platform == "win32", "herdr uses Unix domain sockets")
 class HerdrCase(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         # A short folder name keeps the socket path inside the macOS limit.
@@ -527,11 +529,20 @@ class DefinitionTests(unittest.TestCase):
 
     def test_socket_follows_the_herdr_environment(self):
         home = Path.home() / ".config" / "herdr"
-        with patch.dict(os.environ, {}, clear=True):
+        # Windows resolves the home folder from these variables; keep them when
+        # clearing the rest of the environment.
+        keep = {
+            k: os.environ[k]
+            for k in ("USERPROFILE", "HOMEDRIVE", "HOMEPATH")
+            if k in os.environ
+        }
+        with patch.dict(os.environ, keep, clear=True):
             self.assertEqual(socket_path(), home / "herdr.sock")
-        with patch.dict(os.environ, {"HERDR_SESSION": "demo"}, clear=True):
+        with patch.dict(os.environ, {**keep, "HERDR_SESSION": "demo"}, clear=True):
             self.assertEqual(socket_path(), home / "sessions/demo/herdr.sock")
-        with patch.dict(os.environ, {"HERDR_SOCKET_PATH": "/tmp/x.sock"}, clear=True):
+        with patch.dict(
+            os.environ, {**keep, "HERDR_SOCKET_PATH": "/tmp/x.sock"}, clear=True
+        ):
             self.assertEqual(socket_path(), Path("/tmp/x.sock"))
 
     def test_screen_tail_drops_rules_blank_lines_and_the_footer(self):
@@ -559,9 +570,10 @@ class DefinitionTests(unittest.TestCase):
         )
 
     def test_pi_session_reader_skips_bad_lines(self):
-        with tempfile.NamedTemporaryFile("w", suffix=".jsonl") as f:
-            f.write('not json\n{"type": "session"}\n')
-            f.flush()
-            info = read_pi_session(f.name)
+        # Windows cannot reopen a NamedTemporaryFile while the handle is open.
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "session.jsonl"
+            path.write_text('not json\n{"type": "session"}\n')
+            info = read_pi_session(str(path))
         self.assertEqual((info["last_message"], info["tool_calls"]), (None, 0))
         self.assertEqual((info["cost_usd"], info["error"]), (0.0, None))

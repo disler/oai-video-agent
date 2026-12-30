@@ -1,7 +1,9 @@
 import asyncio
 import io
+import os
 import queue
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -77,8 +79,29 @@ class Voice(AudioStreamTrack):
         return frame
 
 
+def _capture_windows(window=None):
+    """Screenshot the primary display on Windows with Pillow's ImageGrab."""
+    if window:
+        raise RuntimeError(
+            "Window capture by id is not available on Windows yet; use the display target."
+        )
+    from PIL import ImageGrab
+
+    image = ImageGrab.grab(all_screens=False)
+    if image is None:
+        raise RuntimeError("Screen capture failed.")
+    buffer = io.BytesIO()
+    image.convert("RGB").save(buffer, "JPEG", quality=82)
+    data = buffer.getvalue()
+    if not data.startswith(b"\xff\xd8"):
+        raise RuntimeError("Screen capture failed.")
+    return data
+
+
 def capture(window=None):
     """One screenshot. For a stream of frames use Feed."""
+    if os.name == "nt":
+        return _capture_windows(window)
     selection = ["-o", f"-l{window}"] if window else ["-m"]
     with tempfile.NamedTemporaryFile(suffix=".jpg") as image:
         subprocess.run(
@@ -101,7 +124,13 @@ class Feed:
     LOST = 15  # seconds without a word before the session fails
     FINAL = 2  # helper exit code: trying again will not help
 
-    def __init__(self, window=None, command=(".data/screen",)):
+    def __init__(self, window=None, command=None):
+        if command is None:
+            if os.name == "nt":
+                helper = Path(__file__).with_name("screen_windows.py")
+                command = (sys.executable, "-u", str(helper))
+            else:
+                command = (".data/screen",)
         self.command = [*command, *([str(window)] if window else [])]
         self.image = None
         self.error = ""
@@ -114,12 +143,17 @@ class Feed:
         self.restarts += 1
         self.started = time.monotonic()
         try:
-            # Its own session, so Control-C reaches this app and not the helper.
+            # Its own session/process group, so Control-C reaches this app and not the helper.
+            options = (
+                {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}
+                if os.name == "nt"
+                else {"start_new_session": True}
+            )
             self.helper = subprocess.Popen(
                 self.command,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                start_new_session=True,
+                **options,
             )
         except FileNotFoundError:
             raise RuntimeError("Screen helper missing. Run just install.") from None
