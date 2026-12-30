@@ -150,6 +150,7 @@ def urls(port: int = DEFAULT_PORT) -> dict:
         tailscale = {
             "base": base,
             "remote": f"{base}/remote{suffix}",
+            "overlay": f"{base}/overlay{suffix}",
             "dashboard": f"{base}/{suffix}",
         }
     return {
@@ -157,6 +158,7 @@ def urls(port: int = DEFAULT_PORT) -> dict:
         "port": port,
         "local_url": f"{local}/",
         "local_remote_url": f"{local}/remote",
+        "local_overlay_url": f"{local}/overlay",
         "tailscale": tailscale,
         "tailscale_info": ts,
         "cloudflare_command": f"cloudflared tunnel --url http://127.0.0.1:{port}",
@@ -173,10 +175,12 @@ def _print_status(info: dict) -> None:
         print(f"  token:      not set (run `just remote token` before exposing the dashboard)")
     print(f"  local:      {info['local_url']}")
     print(f"  local voice console: {info['local_remote_url']}")
+    print(f"  local overlay: {info['local_overlay_url']}")
     ts = info["tailscale_info"]
     if info.get("tailscale"):
         print(f"  tailscale:  {info['tailscale']['base']}")
         print(f"  remote:     {info['tailscale']['remote']}")
+        print(f"  overlay:    {info['tailscale']['overlay']}")
         print(f"  dashboard:  {info['tailscale']['dashboard']}")
     elif ts.get("installed"):
         print("  tailscale:  installed, but no MagicDNS name or IP was found (is it connected?)")

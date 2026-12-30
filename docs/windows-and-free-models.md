@@ -12,7 +12,7 @@ macOS/Linux. On Windows, or whenever `provider` is `omniroute`, the app picks a
 separate local loop instead. See also:
 
 - [`apps/dashboard/README.md`](../apps/dashboard/README.md) — dashboard panels, Command deck, desktop launcher and HTTP API
-- [`docs/remote-access.md`](remote-access.md) — use the agent from a MacBook or phone (remote voice console, token auth, Tailscale Serve / Cloudflare Tunnel)
+- [`docs/remote-access.md`](remote-access.md) - use the agent from a MacBook or phone (remote voice console, compact galaxy-orb overlay, auto-listen/wake word, equalizer, token auth, Tailscale Serve / Cloudflare Tunnel, microphone troubleshooting)
 - [`docs/tts-engines.md`](tts-engines.md) — local TTS research, benchmarks, Chatterbox Turbo / Kokoro / Piper / SAPI setup and voices
 - [`apps/steer/README-windows.md`](../apps/steer/README-windows.md) — Windows desktop helper
 - [`docs/upstream-workflow.md`](upstream-workflow.md) — keeping this branch rebased on upstream
@@ -33,7 +33,7 @@ separate local loop instead. See also:
 | Voice | GPT-Live audio / ElevenLabs files | Local neural TTS: Chatterbox Turbo (GPU, default) → Kokoro-82M (CPU, 54 voices) → Piper (optional) → Windows SAPI, with voice picker/upload/preview in the dashboard; local Whisper STT |
 | Agent on-screen control | Swift `steer` CLI | `apps/steer/steer_windows.py` (`STEER_CLI` is set automatically for pi child processes) |
 | Dashboard | Display-only viewer | Redesigned responsive app console: sidebar navigation, animated state orb, Command deck (models, voice engine/voice/speed/preview/upload, session start/stop, ask), all original panels, desktop launcher + shortcut |
-| Remote access | Localhost only | Optional token auth + mobile-first `/remote` voice console and full dashboard over Tailscale Serve or Cloudflare Tunnel; mic captured on the local device, Whisper transcription + TTS replies on the PC |
+| Remote access | Localhost only | Optional token auth + `/remote` voice console, compact `/overlay` galaxy-orb widget (auto-listen VAD, optional wake word, streaming text, voice equalizer, timestamps) and full dashboard over Tailscale Serve or Cloudflare Tunnel; mic captured on the local device, Whisper transcription + TTS replies on the PC; native `GPT-Live.app` and `GPT-Live Overlay.app` on the MacBook |
 | Settings | `.env` / constants | `apps/screen-agent/.data/settings.json` shared by agent and dashboard, hot-reloaded before every turn |
 | Events | `events.jsonl` | Same schema and ordering; additive `reply`, `model_error`, `audio_error`, `stt_error`, `control_ask`, `control_error` |
 
@@ -107,7 +107,8 @@ One turn (`LocalLive._answer`, `apps/screen-agent/local_live.py`):
 | `apps/dashboard/{server.py,fold.py,index.html}` | Redesigned UI, control API, settings persistence, OmniRoute catalog, live controls, TTS voice catalog/upload/preview, free-model pricing, state file |
 | `apps/dashboard/{launcher.py,icon.svg,icon.png,icon.ico}` | Desktop launcher (`--status`, `--stop`, chromeless Edge/Chrome app window; checks `/api/health`) and app artwork |
 | `apps/dashboard/{remote.html,remote.py}` | Mobile-first remote voice console (push-to-talk, reply audio playback) and remote access helper (`just remote token/rotate/status/url`) |
-| `macos/{GPTLive.swift,Info.plist,build-app.sh,icon.png,config.example.json,README.md}` | Native macOS app `GPT-Live.app` wrapper for the remote voice console (WKWebView, microphone permission, token config, error/retry page, menus, icns build) |
+| `apps/dashboard/overlay.html` | Compact overlay widget page: dark galaxy orb, auto-listen VAD, optional wake word, streaming auto-hiding text, Canvas voice equalizer (orange input / cyan output), drag/resize/hide bridge, mic recovery actions, timestamped chat panel |
+| `macos/{GPTLive.swift,GPTLiveOverlay.swift,Info.plist,Overlay-Info.plist,build-app.sh,build-overlay.sh,install-overlay-login.sh,reset-mic-permission.sh,icon.png,config.example.json,README.md}` | Native macOS apps: `GPT-Live.app` remote voice console and `GPT-Live Overlay.app` compact overlay (WKWebView, microphone permission/recovery, token config, dynamic resize + drag bridge, LaunchAgent login item, error/retry page, menus, icns build, ad-hoc signing) |
 | `just/remote/mod.just` | Remote token/URL/Tailscale command group |
 | `scripts/create-shortcut.ps1` | Creates the Windows Desktop shortcut **GPT-Live Screen Agent** |
 | `scripts/install-autostart.ps1` | Creates/removes the Windows Startup shortcut `GPT-Live Dashboard` (`just dash autostart`) |
@@ -521,11 +522,12 @@ top bar below 1080 px; no horizontal page overflow at phone widths.
 
 When the PC is reached through RustDesk (which does not carry the MacBook's microphone), use the browser on the MacBook/phone through an HTTPS tunnel — Tailscale Serve (recommended) or Cloudflare Tunnel. The server still binds `127.0.0.1:8765`; it exposes:
 
-- `/remote` (`remote.html`): mobile-first voice console — Start/Stop session, big push-to-talk orb (MediaRecorder captures the local mic), live transcript + reply bubbles, automatic Web Audio playback of `speech-N.wav` plus Replay. `POST /api/remote/voice` converts with ffmpeg, transcribes with local Whisper via `tts_cli.py serve`, and appends a `control.jsonl` ask with `"from":"remote"`. `GET /api/remote/replies` + `GET /api/audio` deliver reply text and WAVs. The full dashboard (`/`) also works remotely for models, voice, previews and all panels.
-- **Token auth** (`DASHBOARD_TOKEN` or `.data/dashboard-token.txt` from `just remote token`): when set, all pages and `/api/*` routes require the token (Unlock page, HttpOnly `gpt_live_token` cookie, Bearer/header/`?token=` accepted); `GET /api/health` stays open for the launcher. `just remote rotate` invalidates old cookies; delete the token file to disable login for local-only use.
+- `/remote` (`remote.html`): mobile-first voice console — Start/Stop session, big push-to-talk orb (MediaRecorder captures the local mic), live transcript + reply bubbles, automatic Web Audio playback of `speech-N.wav` plus Replay. `POST /api/remote/voice` converts with ffmpeg, transcribes with local Whisper via `tts_cli.py serve`, and appends a `control.jsonl` ask with `"from":"remote"`. `GET /api/remote/replies` + `GET /api/audio` deliver reply text (with wall-clock `at` timestamps) and WAVs. The full dashboard (`/`) also works remotely for models, voice, previews and all panels.
+- `/overlay` (`overlay.html`): compact Skydive-style widget loaded by `GPT-Live Overlay.app`. Starts as a 100×100 transparent window showing only a 64 px black-and-orange animated galaxy orb; hover reveals a dropdown chevron that opens a 380 px glass panel with timestamped chat, ask input, **Auto listen** and **Wake word** settings, Start/Stop, Dashboard link, reload/hide. A Canvas equalizer ring shows orange input bars and cyan TTS-output bars, plus an animated dashed border. Auto listen uses Web Audio VAD (silence ends an utterance); wake-word mode posts clips to `POST /api/remote/transcribe` (local Whisper, no ask) and only sends trigger-matched text to `/api/ask`. Replies stream into a bubble and auto-hide 2.8 s after text+audio finish. Drag from the orb/bubble/panel background; position is saved. Microphone errors show **Allow microphone** and **Mic settings** buttons and retry every 3.5 s.
+- **Token auth** (`DASHBOARD_TOKEN` or `.data/dashboard-token.txt` from `just remote token`): when set, all pages (`/`, `/remote`, `/overlay`) and `/api/*` routes require the token (Unlock page, HttpOnly `gpt_live_token` cookie, Bearer/header/`?token=` accepted); `GET /api/health` stays open for the launcher. `just remote rotate` invalidates old cookies; delete the token file to disable login for local-only use.
 - **Commands:** `just remote token|rotate|status|url` (status detects Tailscale and prints Serve/Cloudflare commands and shareable URLs).
 - **Network:** Tailscale Serve is enabled and active on this PC (`tailscale serve --bg 8765` → `https://tba-server.tail8ac87b.ts.net` → `127.0.0.1:8765`), and a dashboard token is configured in `.data/dashboard-token.txt`. Alternative: `cloudflared tunnel --url http://127.0.0.1:8765`. Full guide: [`docs/remote-access.md`](remote-access.md).
-- **MacBook app:** the native `GPT-Live.app` (Swift + `WKWebView`, source in `macos/`) is installed at `~/Desktop/GPT-Live.app` on `pauls-laptop` (`pb@Pauls-Laptop`). It loads the Tailscale HTTPS `/remote` URL with the embedded token, asks for microphone permission once, shows an error page with Retry/Open Tailscale when the PC is unreachable, and opens the full dashboard in the default browser from its View menu. Rebuild with `macos/build-app.sh` (`macos/README.md`).
+- **MacBook apps:** the native `GPT-Live.app` (Swift + `WKWebView`, source in `macos/`) is installed at `~/Desktop/GPT-Live.app` on `pauls-laptop` (`pb@Pauls-Laptop`); it loads the Tailscale HTTPS `/remote` URL with the embedded token, asks for microphone permission once, shows an error page with Retry/Open Tailscale when the PC is unreachable, and opens the full dashboard in the default browser from its View menu. The compact **`GPT-Live Overlay.app`** is installed at `~/Desktop/GPT-Live Overlay.app` and starts at login via the LaunchAgent `com.pmb2.gpt-live-overlay` (`macos/install-overlay-login.sh`): orb-only 100×100 panel, hover chevron → chat/settings, auto-listen + wake word, streaming text, timestamped chat, orange/cyan voice equalizer, drag anywhere, mic recovery buttons. Rebuild with `macos/build-app.sh` / `macos/build-overlay.sh`; after a rebuild, reset stale microphone TCC with `bash macos/reset-mic-permission.sh` (`macos/README.md`).
 
 ### HTTP API
 
@@ -533,6 +535,7 @@ When the PC is reached through RustDesk (which does not carry the MacBook's micr
 |---|---|
 | `GET /` | Dashboard page (or Unlock page when a token is configured) |
 | `GET /remote` | Remote voice console page |
+| `GET /overlay` | Compact overlay widget page (orb, auto-listen/wake, equalizer, timestamped chat) |
 | `GET /api/health` | Unauthenticated `{ok:true, app:"gpt-live-dashboard"}` for the launcher |
 | `POST /api/auth` | `{token}` → sets HttpOnly cookie; 401 if wrong |
 | `GET /stream?run=<id\|latest>` | Server-sent events, one full snapshot per update |
@@ -549,7 +552,8 @@ When the PC is reached through RustDesk (which does not carry the MacBook's micr
 | `GET /api/tts/preview.wav` | Last preview WAV (`audio/wav`, no-store) |
 | `POST /api/voices?name=<stem>` | Upload a validated 5–120 s 16-bit PCM WAV reference clip to `.data/voices/<stem>.wav` |
 | `POST /api/remote/voice?run=<id\|latest>` | Raw audio (webm/ogg/mp4/mpeg/wav, ≤12 MB, ≤60 s) → ffmpeg → Whisper transcript → `control.jsonl` ask `from:"remote"` |
-| `GET /api/remote/replies?run=<id\|latest>` | Recent `reply` events with `audio_url` for existing `speech-N.wav` files |
+| `POST /api/remote/transcribe` | Same raw-audio validation + ffmpeg + local Whisper, but no live-run requirement and no ask queued; returns `{ok, text, duration, stt_seconds, stt_model}` for the overlay's wake-word check |
+| `GET /api/remote/replies?run=<id\|latest>` | Recent `reply` events with `audio_url` and wall-clock `at` (derived from the timestamp-named run folder + event `t`) for existing `speech-N.wav` files |
 | `GET /api/audio?run=<id>&file=speech-N.wav` | Reply WAV bytes (only `speech-N.wav` inside a known run folder) |
 
 ### `control.jsonl` protocol
@@ -611,6 +615,8 @@ just dash open                            # desktop launcher: background server 
 just dash status                          # JSON status of the launcher-managed server
 just dash stop                            # stop the launcher-managed server
 just dash shortcut                        # create the Desktop shortcut (Windows)
+just dash autostart                       # start the hidden dashboard server at Windows logon
+just dash no-autostart                    # remove the logon autostart shortcut
 just dash check                           # dashboard offline tests
 just remote token                         # create/print the remote access token
 just remote rotate                        # replace the token (old cookies invalid)
@@ -621,7 +627,11 @@ just remote url                           # best remote voice console URL
 Remote use from a MacBook Air or phone (when RustDesk does not carry the mic):
 open the HTTPS Tailscale Serve / Cloudflare Tunnel URL on the device, unlock with
 the token, press **Start session** on `/remote`, tap the orb to speak, and hear
-the reply on that device. See [`docs/remote-access.md`](remote-access.md).
+the reply on that device. On the MacBook, `GPT-Live Overlay.app` puts a compact
+galaxy orb on screen at login (hover → chevron for chat/settings, auto-listen +
+optional wake word “hey live”, streaming text bubble, orange/cyan equalizer
+ring); `GPT-Live.app` opens the full remote console. See
+[`docs/remote-access.md`](remote-access.md).
 
 Slash commands (typed or dashboard quick buttons): `/explain`, `/changes`,
 `/next`, `/status`, `/agents`, `/help`, `/quit`. `/explain`, `/changes` and
@@ -769,6 +779,26 @@ just check
     loaded the page, authenticated with the token cookie and fetched
     `/api/state`. Installed the Windows Startup shortcut `GPT-Live Dashboard`
     and verified it restarted the hidden dashboard after stopping it.
+  - Overlay widget (`GPT-Live Overlay.app`): built with `swiftc` and installed
+    at `~/Desktop/GPT-Live Overlay.app`; uses `macos/config.json` (Tailscale
+    HTTPS URL + token) and a login LaunchAgent `com.pmb2.gpt-live-overlay`.
+    A LaunchAgent diagnostic (via `EnvironmentVariables` in the plist) reported
+    `title=GPT-Live Overlay`, URL `https://tba-server.tail8ac87b.ts.net/overlay`,
+    `micActive=true`, `analyser=true`, `vadTimer=true`, `audioState="running"`,
+    `micError=""`, `width=100`, `height=100`, `bubbleHidden=true` — confirming
+    WKWebView authenticated, opened the microphone, started auto-listen VAD and
+    kept the orb-only compact window. Playwright mock interactions verified:
+    orb-only 100×100 state, hover-revealed chevron, expand to 380 px panel,
+    resize width/height messages, streaming reply text then auto-hide after
+    2.8 s, drag deltas + dragEnd, push-to-talk upload, auto VAD upload, wake
+    word mismatch ignored / command stripped and asked / follow-up accepted,
+    timestamps on every chat bubble, Auto listen off frees the mic, hide/show
+    bridge, and microphone error → **Allow microphone** / **Mic settings**
+    → retry recovery with no page errors. The “Microphone unavailable: The
+    request is not allowed…” error was traced to a stale TCC grant (ad-hoc
+    rebuild changes cdhash); `tccutil reset Microphone com.pmb2.gpt-live-overlay`
+    plus relaunch/Allow restored capture (TCC row then matched cdhash
+    `fe622e09…`; `macos/reset-mic-permission.sh` automates the reset).
   - Remote voice end-to-end (run `20261230-171520`, token auth enabled): a
     Kokoro-generated WAV "What is on the screen right now?" posted to
     `/api/remote/voice` → Whisper transcript matched in 4.3 s → `control.jsonl`

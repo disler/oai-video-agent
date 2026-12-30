@@ -2025,12 +2025,13 @@ class AuthTests(ApiTestCase):
             status, raw = self.get_raw("/api/state")
             self.assertEqual(status, 401)
             self.assertIn("Unauthorized", json.loads(raw)["error"])
-            for page in ("/", "/remote"):
+            for page in ("/", "/remote", "/overlay"):
                 status, raw = self.get_raw(page)
                 self.assertEqual(status, 401)
                 self.assertIn(b"Unlock screen agent", raw)
                 self.assertIn(b'id="token"', raw)
                 self.assertIn(b"/api/auth", raw)
+                self.assertIn(("location.replace(\"%s\")" % page).encode("utf-8"), raw)
                 self.assertNotIn(b"https://", raw)
             status, _, raw = self.raw_request(
                 "/api/state", headers={"Authorization": "Bearer s3cret"}
@@ -2067,7 +2068,7 @@ class AuthTests(ApiTestCase):
             )
             self.assertEqual(status, 200)
             # Visiting a page with ?token= sets the cookie and strips the token.
-            for page in ("/", "/remote"):
+            for page in ("/", "/remote", "/overlay"):
                 status, headers, raw = self.raw_request(page + "?token=s3cret")
                 self.assertEqual(status, 302)
                 self.assertEqual(headers.get("Location"), page)
@@ -2077,12 +2078,22 @@ class AuthTests(ApiTestCase):
             )
             self.assertEqual(status, 200)
             self.assertIn(b"Remote voice", raw)
+            status, headers, raw = self.raw_request(
+                "/overlay", headers={"Cookie": "gpt_live_token=s3cret"}
+            )
+            self.assertEqual(status, 200)
+            self.assertIn(b"GPT-Live Overlay", raw)
+            # Only known pages are kept as the post-login destination.
+            self.assertIn('location.replace("/overlay")', dashboard_server.login_page("/overlay"))
+            self.assertIn('location.replace("/")', dashboard_server.login_page("/elsewhere"))
             # Write paths are gated before reading bodies.
             status, raw = self.post_raw("/api/settings", b"{}")
             self.assertEqual(status, 401)
             status, raw = self.post_raw("/api/tts/preview", b"{}")
             self.assertEqual(status, 401)
             status, raw = self.post_raw("/api/remote/voice?run=latest", b"x")
+            self.assertEqual(status, 401)
+            status, raw = self.post_raw("/api/remote/transcribe", b"x")
             self.assertEqual(status, 401)
 
     def test_token_file_and_env_precedence(self):
@@ -2255,6 +2266,41 @@ class RemoteVoiceTests(ApiTestCase):
             self.assertIn("1000 characters", body["error"])
         self.assertFalse((self.runs / run_id / "control.jsonl").exists())
 
+    def test_transcribe_endpoint_returns_text_without_asking_the_agent(self):
+        fake = self.FakeSpeech("  Hey   Live, open the report  ")
+        self.server.preview = fake
+        with self.patch_convert(1.4):
+            status, body = self.post_bytes("/api/remote/transcribe", b"fake-webm-audio")
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["ok"], True)
+        self.assertEqual(body["text"], "Hey Live, open the report")
+        self.assertEqual(body["duration"], 1.4)
+        self.assertEqual(body["stt_seconds"], 0.25)
+        self.assertEqual(body["stt_model"], "base")
+        self.assertNotIn("run", body)
+        self.assertEqual(len(fake.calls), 1)
+        # No live run is required and nothing is queued for the agent.
+        self.assertEqual(list(self.runs.glob("*/control.jsonl")), [])
+        self.assertEqual(list((self.data / "remote").glob("*")), [])
+
+    def test_transcribe_endpoint_validates_audio(self):
+        self.server.preview = self.FakeSpeech("hello")
+        with self.patch_convert(1.0):
+            status, body = self.post_bytes("/api/remote/transcribe", b"")
+            self.assertEqual(status, 400)
+            self.assertIn("Upload a microphone recording", body["error"])
+        with mock.patch.object(
+            dashboard_server, "convert_to_wav", side_effect=RuntimeError("ffmpeg missing")
+        ):
+            status, body = self.post_bytes("/api/remote/transcribe", b"audio")
+            self.assertEqual(status, 503)
+            self.assertIn("ffmpeg missing", body["error"])
+        self.server.preview = self.FakeSpeech("   ")
+        with self.patch_convert(1.0):
+            status, body = self.post_bytes("/api/remote/transcribe", b"audio")
+            self.assertEqual(status, 422)
+            self.assertIn("couldn't hear", body["error"])
+
     def test_remote_replies_and_audio_serving(self):
         run_id = "20260101-000010"
         events = [
@@ -2274,6 +2320,9 @@ class RemoteVoiceTests(ApiTestCase):
         self.assertEqual(first["text"], "First answer.")
         self.assertEqual(first["tts_engine"], "chatterbox")
         self.assertEqual(first["tts_voice"], "nova")
+        start_at = time.mktime(time.strptime(run_id, "%Y%m%d-%H%M%S"))
+        self.assertAlmostEqual(first["at"], start_at + 2.0, places=3)
+        self.assertAlmostEqual(second["at"], start_at + 4.0, places=3)
         self.assertIn(f"/api/audio?run={run_id}&file=speech-1.wav&v=", first["audio_url"])
         self.assertIsNone(second["audio_url"])
         status, served = self.get_raw(first["audio_url"])
@@ -2354,6 +2403,72 @@ class RemoteVoiceTests(ApiTestCase):
         self.assertEqual(len(found), 2)
         for data in found:
             self.assertEqual(base64.b64decode(data).replace(b"\r\n", b"\n"), icon)
+
+    def test_overlay_page_is_self_contained_and_has_widget_controls(self):
+        page = (HERE.parent / "overlay.html").read_text(encoding="utf-8")
+        for needed in (
+            'id="widget"',
+            'id="orb"',
+            'id="eq"',
+            'class="galaxy-nebula"',
+            'class="galaxy-swirl"',
+            'class="galaxy-swirl swirl-b"',
+            'class="galaxy-ring"',
+            'class="galaxy-stars"',
+            'class="galaxy-dust"',
+            'class="galaxy-spark"',
+            'id="expandBtn"',
+            'id="textBubble"',
+            'id="summaryText"',
+            'id="statusLine"',
+            'id="panel"',
+            'id="autoToggle"',
+            'id="wakeToggle"',
+            'id="wakePhrase"',
+            'id="listenHint"',
+            'id="chat"',
+            'id="askInput"',
+            'id="askBtn"',
+            'id="startBtn"',
+            'id="stopBtn"',
+            'id="hideBtn"',
+            "window.webkit.messageHandlers.overlay",
+            'type: "resize"',
+            'type: "drag"',
+            'type: "dragEnd"',
+            'type: "hide"',
+            'type: "openMicSettings"',
+            'data-mic-action="retry"',
+            'data-mic-action="settings"',
+            "window.gptLiveOverlay",
+            "window.__overlayDiag",
+            "getUserMedia",
+            "MediaRecorder",
+            "AudioContext",
+            "startAutoListen",
+            "requestMicAccess",
+            "matchWake",
+            "kickEq",
+            "drawEq",
+            "/api/remote/voice?run=",
+            "/api/remote/transcribe",
+            "/api/remote/replies?run=",
+            "/api/session/start",
+            "/api/session/stop",
+            "/api/ask",
+            'class="stamp"',
+            "formatClock",
+            'href="/"',
+            "Dashboard ↗",
+            "min-width: 0",
+        ):
+            with self.subTest(needed=needed):
+                self.assertIn(needed, page)
+        for gone in ("drag to move", "Session stopped"):
+            with self.subTest(gone=gone):
+                self.assertNotIn(gone, page)
+        for remote in ("http://", "https://", "//cdn", "@import"):
+            self.assertNotIn(remote, page.replace("http://www.w3.org", ""))
 
 
 class ControlPageTests(unittest.TestCase):

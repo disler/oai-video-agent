@@ -54,6 +54,7 @@ MAX_REMOTE_AUDIO = 12 * 1024 * 1024
 MAX_REMOTE_SECONDS = 60.0
 MIN_REMOTE_SECONDS = 0.25
 REMOTE_AUDIO_RE = re.compile(r"^speech-\d+\.wav$")
+PAGE_PATHS = ("/", "/remote", "/overlay")
 AUDIO_SUFFIXES = {
     "audio/webm": ".webm",
     "video/webm": ".webm",
@@ -705,7 +706,7 @@ def cookie_header(token):
 
 def login_page(next_path="/"):
     """Small self-contained token login page shown when DASHBOARD_TOKEN is set."""
-    safe_next = next_path if next_path in ("/", "/remote") else "/"
+    safe_next = next_path if next_path in PAGE_PATHS else "/"
     next_js = json.dumps(safe_next)
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -858,6 +859,11 @@ def run_replies(server, wanted="latest"):
     except OSError:
         data = b""
     folder = run["path"].parent
+    start_at = None
+    try:
+        start_at = time.mktime(time.strptime(str(run["id"]), "%Y%m%d-%H%M%S"))
+    except (ValueError, OverflowError):
+        start_at = None
     replies = []
     for raw in data.splitlines():
         try:
@@ -875,9 +881,17 @@ def run_replies(server, wanted="latest"):
                     f"/api/audio?run={quote(run['id'])}&file={quote(audio_file)}"
                     f"&v={int(audio_path.stat().st_mtime * 1000)}"
                 )
+        event_t = event.get("t")
+        event_at = None
+        if start_at is not None:
+            try:
+                event_at = round(start_at + float(event_t), 3)
+            except (TypeError, ValueError):
+                event_at = None
         replies.append(
             {
-                "t": event.get("t"),
+                "t": event_t,
+                "at": event_at,
                 "text": str(event.get("text") or ""),
                 "audio_file": audio_file,
                 "audio_url": audio_url,
@@ -1756,7 +1770,7 @@ class Handler(BaseHTTPRequestHandler):
             return True
         supplied = self._supplied_token(query)
         if token_matches(expected, supplied):
-            if path in ("/", "/remote") and (query.get("token") or [""])[0] == supplied:
+            if path in PAGE_PATHS and (query.get("token") or [""])[0] == supplied:
                 self.send_response(302)
                 self.send_header("Location", path)
                 self.send_header("Set-Cookie", cookie_header(supplied))
@@ -1766,7 +1780,7 @@ class Handler(BaseHTTPRequestHandler):
             return True
         if self.command == "POST":
             self._discard_body()
-        if path in ("/", "/remote"):
+        if path in PAGE_PATHS:
             self.reply(401, "text/html; charset=utf-8", login_page(path).encode("utf-8"))
         else:
             self.reply_json(
@@ -1812,6 +1826,12 @@ class Handler(BaseHTTPRequestHandler):
                     self.reply(200, "text/html; charset=utf-8", remote.read_bytes())
                 else:
                     self.reply(404, "text/plain", b"Remote page not found")
+            elif path == "/overlay":
+                overlay = HERE / "overlay.html"
+                if overlay.is_file():
+                    self.reply(200, "text/html; charset=utf-8", overlay.read_bytes())
+                else:
+                    self.reply(404, "text/plain", b"Overlay page not found")
             elif path == "/stream":
                 want = (parse_qs(url.query).get("run") or ["latest"])[0]
                 try:
@@ -1904,6 +1924,13 @@ class Handler(BaseHTTPRequestHandler):
                 status, payload = 500, {"ok": False, "error": f"Server error: {exc}"}
             self.reply_json(status, payload)
             return
+        if path == "/api/remote/transcribe":
+            try:
+                status, payload = self._post_remote_transcribe(server)
+            except Exception as exc:
+                status, payload = 500, {"ok": False, "error": f"Server error: {exc}"}
+            self.reply_json(status, payload)
+            return
         if path not in (
             "/api/settings",
             "/api/session/start",
@@ -1935,27 +1962,31 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionError):
             pass
 
-    def _post_remote_voice(self, server, query):
-        """Decode a remote microphone recording, transcribe it and ask the live run."""
+    def _read_remote_upload(self):
+        """Consume and validate a remote microphone upload.
+
+        Returns (raw, content_type, error); error is a (status, payload) pair.
+        """
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
-            return 400, {"ok": False, "error": "Invalid Content-Length."}
+            return None, None, (400, {"ok": False, "error": "Invalid Content-Length."})
         if length <= 0:
-            return 400, {"ok": False, "error": "Upload a microphone recording."}
+            return None, None, (400, {"ok": False, "error": "Upload a microphone recording."})
         if length > MAX_REMOTE_AUDIO:
-            return 413, {"ok": False, "error": "Recording is too large (12 MB maximum)."}
+            return None, None, (413, {"ok": False, "error": "Recording is too large (12 MB maximum)."})
         # Consume the upload before any early return so the client gets clean JSON.
         raw = self.rfile.read(length)
         if len(raw) != length:
-            return 400, {"ok": False, "error": "Upload was truncated."}
-        try:
-            run = live_run_for_question(server, (query.get("run") or [""])[0] or None)
-        except LookupError as exc:
-            return 400, {"ok": False, "error": str(exc)}
-        except RuntimeError as exc:
-            return 409, {"ok": False, "error": str(exc)}
+            return None, None, (400, {"ok": False, "error": "Upload was truncated."})
         content_type = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        return raw, content_type, None
+
+    def _transcribe_remote_upload(self, server, raw, content_type):
+        """Convert an uploaded recording with ffmpeg and transcribe it locally.
+
+        Returns (info, error); error is a (status, payload) pair.
+        """
         suffix = AUDIO_SUFFIXES.get(content_type, ".webm")
         folder = Path(server.data_dir) / REMOTE_DIR_NAME
         folder.mkdir(parents=True, exist_ok=True)
@@ -1967,57 +1998,86 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 convert_to_wav(source, wav)
             except ValueError as exc:
-                return 400, {"ok": False, "error": str(exc)}
+                return None, (400, {"ok": False, "error": str(exc)})
             except RuntimeError as exc:
-                return 503, {"ok": False, "error": str(exc)}
+                return None, (503, {"ok": False, "error": str(exc)})
             duration = wav_duration(wav)
             if duration < MIN_REMOTE_SECONDS:
-                return 400, {
-                    "ok": False,
-                    "error": "Recording is too short. Tap to start, speak, then tap again.",
-                }
+                return None, (
+                    400,
+                    {"ok": False, "error": "Recording is too short. Speak a little longer, then try again."},
+                )
             if duration > MAX_REMOTE_SECONDS:
-                return 413, {"ok": False, "error": "Keep recordings to 60 seconds or less."}
+                return None, (413, {"ok": False, "error": "Keep recordings to 60 seconds or less."})
             try:
                 answer = server.preview.transcribe(wav)
             except Exception as exc:
-                return 502, {"ok": False, "error": f"Speech recognition failed: {exc}"}
+                return None, (502, {"ok": False, "error": f"Speech recognition failed: {exc}"})
             text = " ".join(str(answer.get("text") or "").split())
             if not text:
-                return 422, {
-                    "ok": False,
-                    "error": "I couldn't hear any speech in that recording. Try again.",
-                }
+                return None, (
+                    422,
+                    {"ok": False, "error": "I couldn't hear any speech in that recording. Try again."},
+                )
             if len(text) > MAX_ASK:
-                return 413, {
-                    "ok": False,
-                    "error": "Transcript is longer than 1000 characters. Keep recordings shorter.",
-                }
-            written = append_control(
-                run["path"].parent,
-                {
-                    "type": "ask",
-                    "text": text,
-                    "from": "remote",
-                    "at": round(time.time(), 3),
-                },
-            )
-            if not written:
-                return 500, {"ok": False, "error": "Could not write to the run's control file."}
-            return 200, {
-                "ok": True,
-                "run": run["id"],
+                return None, (
+                    413,
+                    {"ok": False, "error": "Transcript is longer than 1000 characters. Keep recordings shorter."},
+                )
+            return {
                 "text": text,
                 "duration": round(duration, 2),
                 "stt_seconds": answer.get("seconds"),
                 "stt_model": answer.get("model"),
-            }
+            }, None
         finally:
             for temp_path in (source, wav):
                 try:
                     temp_path.unlink(missing_ok=True)
                 except OSError:
                     pass
+
+    def _post_remote_voice(self, server, query):
+        """Decode a remote microphone recording, transcribe it and ask the live run."""
+        raw, content_type, error = self._read_remote_upload()
+        if error:
+            return error
+        try:
+            run = live_run_for_question(server, (query.get("run") or [""])[0] or None)
+        except LookupError as exc:
+            return 400, {"ok": False, "error": str(exc)}
+        except RuntimeError as exc:
+            return 409, {"ok": False, "error": str(exc)}
+        info, error = self._transcribe_remote_upload(server, raw, content_type)
+        if error:
+            return error
+        written = append_control(
+            run["path"].parent,
+            {
+                "type": "ask",
+                "text": info["text"],
+                "from": "remote",
+                "at": round(time.time(), 3),
+            },
+        )
+        if not written:
+            return 500, {"ok": False, "error": "Could not write to the run's control file."}
+        return 200, {"ok": True, "run": run["id"], **info}
+
+    def _post_remote_transcribe(self, server):
+        """Transcribe a remote recording without asking the agent.
+
+        The overlay's wake-word mode segments speech locally, sends each
+        utterance here for local Whisper transcription, and only asks the agent
+        once the trigger phrase matched.
+        """
+        raw, content_type, error = self._read_remote_upload()
+        if error:
+            return error
+        info, error = self._transcribe_remote_upload(server, raw, content_type)
+        if error:
+            return error
+        return 200, {"ok": True, **info}
 
     def _post_voice(self, server, query):
         """Store an uploaded Chatterbox reference clip (raw WAV body)."""
