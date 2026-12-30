@@ -107,8 +107,10 @@ One turn (`LocalLive._answer`, `apps/screen-agent/local_live.py`):
 | `apps/dashboard/{server.py,fold.py,index.html}` | Redesigned UI, control API, settings persistence, OmniRoute catalog, live controls, TTS voice catalog/upload/preview, free-model pricing, state file |
 | `apps/dashboard/{launcher.py,icon.svg,icon.png,icon.ico}` | Desktop launcher (`--status`, `--stop`, chromeless Edge/Chrome app window; checks `/api/health`) and app artwork |
 | `apps/dashboard/{remote.html,remote.py}` | Mobile-first remote voice console (push-to-talk, reply audio playback) and remote access helper (`just remote token/rotate/status/url`) |
+| `macos/{GPTLive.swift,Info.plist,build-app.sh,icon.png,config.example.json,README.md}` | Native macOS app `GPT-Live.app` wrapper for the remote voice console (WKWebView, microphone permission, token config, error/retry page, menus, icns build) |
 | `just/remote/mod.just` | Remote token/URL/Tailscale command group |
 | `scripts/create-shortcut.ps1` | Creates the Windows Desktop shortcut **GPT-Live Screen Agent** |
+| `scripts/install-autostart.ps1` | Creates/removes the Windows Startup shortcut `GPT-Live Dashboard` (`just dash autostart`) |
 | `apps/screen-agent/tests/test_local_live.py` | Offline tests for settings, protocol, client, session, TTS engines/voices/worker, speech, platform |
 
 ---
@@ -507,6 +509,10 @@ top bar below 1080 px; no horizontal page overflow at phone widths.
   at start and removes it on clean exit so the launcher and `--stop` can find
   it. Browser app-mode opening is also used by plain `just dash`
   (`GPT_LIVE_BROWSER_TAB=1` forces a normal tab).
+- **Logon autostart:** `just dash autostart` creates a Startup-folder shortcut
+  `GPT-Live Dashboard` running `pythonw.exe launcher.py --no-open` hidden at
+  login; `just dash no-autostart` removes it. Verified by stopping the server,
+  launching the shortcut, and confirming `/api/health` over Tailscale HTTPS.
 - Artwork: `apps/dashboard/icon.svg` (source; embedded as base64 twice in the
   page for tab icon and sidebar brand), `icon.png` (256 px) and `icon.ico`
   (16–256 px multi-size).
@@ -518,7 +524,8 @@ When the PC is reached through RustDesk (which does not carry the MacBook's micr
 - `/remote` (`remote.html`): mobile-first voice console — Start/Stop session, big push-to-talk orb (MediaRecorder captures the local mic), live transcript + reply bubbles, automatic Web Audio playback of `speech-N.wav` plus Replay. `POST /api/remote/voice` converts with ffmpeg, transcribes with local Whisper via `tts_cli.py serve`, and appends a `control.jsonl` ask with `"from":"remote"`. `GET /api/remote/replies` + `GET /api/audio` deliver reply text and WAVs. The full dashboard (`/`) also works remotely for models, voice, previews and all panels.
 - **Token auth** (`DASHBOARD_TOKEN` or `.data/dashboard-token.txt` from `just remote token`): when set, all pages and `/api/*` routes require the token (Unlock page, HttpOnly `gpt_live_token` cookie, Bearer/header/`?token=` accepted); `GET /api/health` stays open for the launcher. `just remote rotate` invalidates old cookies; delete the token file to disable login for local-only use.
 - **Commands:** `just remote token|rotate|status|url` (status detects Tailscale and prints Serve/Cloudflare commands and shareable URLs).
-- **Network:** `tailscale serve --bg 8765` (this PC's Tailscale DNS name is `tba-server.tail8ac87b.ts.net`; Serve must be enabled once via the link shown on first use) or `cloudflared tunnel --url http://127.0.0.1:8765` (cloudflared is installed). Full guide: [`docs/remote-access.md`](remote-access.md).
+- **Network:** Tailscale Serve is enabled and active on this PC (`tailscale serve --bg 8765` → `https://tba-server.tail8ac87b.ts.net` → `127.0.0.1:8765`), and a dashboard token is configured in `.data/dashboard-token.txt`. Alternative: `cloudflared tunnel --url http://127.0.0.1:8765`. Full guide: [`docs/remote-access.md`](remote-access.md).
+- **MacBook app:** the native `GPT-Live.app` (Swift + `WKWebView`, source in `macos/`) is installed at `~/Desktop/GPT-Live.app` on `pauls-laptop` (`pb@Pauls-Laptop`). It loads the Tailscale HTTPS `/remote` URL with the embedded token, asks for microphone permission once, shows an error page with Retry/Open Tailscale when the PC is unreachable, and opens the full dashboard in the default browser from its View menu. Rebuild with `macos/build-app.sh` (`macos/README.md`).
 
 ### HTTP API
 
@@ -752,6 +759,16 @@ just check
     clicking it launched the chromeless Chrome app window at
     `http://127.0.0.1:8765/`; `just dash stop`/`--status` verified the
     launcher-managed server lifecycle.
+  - macOS app + remote access: authorized this PC's SSH key on `pauls-laptop`
+    (`pb`), built and installed `~/Desktop/GPT-Live.app` with `swiftc`
+    (macOS 14.6.1 arm64, ad-hoc signed, `icon.icns`), enabled Tailscale Serve
+    (`tailscale serve --bg 8765`) and verified HTTPS health + token/cookie
+    redirect from the Mac. A diagnostic launch of the app showed
+    `title=Remote voice · GPT-Live`, URL `https://tba-server.tail8ac87b.ts.net/remote`,
+    state `Session stopped`, model `auto/best-free` — confirming WKWebView
+    loaded the page, authenticated with the token cookie and fetched
+    `/api/state`. Installed the Windows Startup shortcut `GPT-Live Dashboard`
+    and verified it restarted the hidden dashboard after stopping it.
   - Remote voice end-to-end (run `20261230-171520`, token auth enabled): a
     Kokoro-generated WAV "What is on the screen right now?" posted to
     `/api/remote/voice` → Whisper transcript matched in 4.3 s → `control.jsonl`
@@ -795,7 +812,8 @@ the uv-managed Python 3.12 venv.
 
 - `.env.example` — all supported variables, with the fork's section
 - `apps/screen-agent/.data/settings.json` — local settings (gitignored)
-- `docs/remote-access.md` — remote voice console, token auth, Tailscale Serve / Cloudflare Tunnel setup and troubleshooting
+- `docs/remote-access.md` — remote voice console, token auth, Tailscale Serve / Cloudflare Tunnel setup, native macOS app and troubleshooting
+- `macos/README.md` — build/install the native `GPT-Live.app` on macOS
 - `docs/tts-engines.md` — local TTS options, benchmarks, voices and troubleshooting
 - `apps/dashboard/README.md` — panel reference, Command deck, launcher, settings schema, API, control protocol
 - `apps/dashboard/launcher.py`, `icon.*`, `scripts/create-shortcut.ps1` — desktop app entry point and artwork

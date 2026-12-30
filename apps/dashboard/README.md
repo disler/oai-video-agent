@@ -14,6 +14,7 @@ The page reads the `events.jsonl` file each run already writes, so it works the 
 | `just dash status` | JSON status of the background dashboard server |
 | `just dash stop` | Stop the background dashboard server started by the launcher |
 | `just dash shortcut` | Create the Windows Desktop shortcut **GPT-Live Screen Agent** (launcher + `icon.ico`) |
+| `just dash autostart` / `no-autostart` | Create/remove the Windows Startup shortcut that starts the dashboard hidden at logon (`pythonw launcher.py --no-open`) |
 | `just remote token` / `rotate` | Create/print or rotate the dashboard access token in `../screen-agent/.data/dashboard-token.txt` |
 | `just remote status` / `url` | Token state, local/Tailscale URLs and Tailscale Serve / Cloudflare Tunnel hints (`--json` supported) |
 | `just dash replay` | Play the newest recorded run again at its recorded pace. No paid call |
@@ -39,7 +40,7 @@ Start it before or after the session. It switches to a new run when one starts, 
 
 ## Remote voice console and access token
 
-For a MacBook or phone (including when the PC is reached through RustDesk, which does not forward the local microphone), open the dashboard through an HTTPS tunnel — Tailscale Serve (recommended) or a Cloudflare Tunnel — and use the mobile-first voice console at `/remote` (`remote.html`). Full setup, security and troubleshooting: [docs/remote-access.md](../../docs/remote-access.md).
+For a MacBook or phone (including when the PC is reached through RustDesk, which does not forward the local microphone), open the dashboard through an HTTPS tunnel — Tailscale Serve (recommended; active on this PC at `https://tba-server.tail8ac87b.ts.net` → `127.0.0.1:8765`) or a Cloudflare Tunnel — and use the mobile-first voice console at `/remote` (`remote.html`). On the MacBook a native `WKWebView` app (`GPT-Live.app`, source in `macos/`) opens `/remote` in a 520×900 window with the embedded token, microphone permission, and an error/retry page; `just dash autostart` starts the PC server hidden at Windows logon. Full setup, security and troubleshooting: [docs/remote-access.md](../../docs/remote-access.md).
 
 - **Microphone on the local device:** `/remote` records with `MediaRecorder` (webm/ogg/mp4), uploads raw audio to `POST /api/remote/voice`, where ffmpeg converts it to 16 kHz mono WAV and the screen-agent venv's local Whisper transcribes it. The transcript is queued as a `control.jsonl` ask with `"from":"remote"`.
 - **Replies on the local device:** the page polls `/api/remote/replies` for `reply` events with `audio_url`, fetches `/api/audio?run=…&file=speech-N.wav`, decodes it with Web Audio (unlocked on the first tap) and plays it; every bubble also has a **Replay** button. If the browser blocks autoplay, Replay works on the next tap.

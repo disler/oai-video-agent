@@ -57,25 +57,20 @@ The **full dashboard and `/remote` share the same token and cookie**, so one unl
 
 The dashboard binds localhost only. Use a private HTTPS tunnel in front of it. Two options work well:
 
-### Option A — Tailscale + Tailscale Serve (recommended)
+### Option A — Tailscale + Tailscale Serve (recommended, active on this PC)
 
-This PC already has Tailscale installed and connected: hostname `tba-server.tail8ac87b.ts.net` (Tailscale IP `100.127.137.65`). Tailscale Serve is **not enabled on this tailnet yet**; the first attempt prints an enable link like `https://login.tailscale.com/f/serve?node=…` — open it once as tailnet admin.
+This PC has Tailscale installed and connected: hostname `tba-server.tail8ac87b.ts.net` (Tailscale IP `100.127.137.65`, tagged `tag:lab-router`). **Tailscale Serve is enabled and running** (`tailscale serve --bg 8765` → `https://tba-server.tail8ac87b.ts.net -> http://127.0.0.1:8765`) and persists in tailscaled across reboots. A dashboard token is configured in `apps/screen-agent/.data/dashboard-token.txt` (created with `just remote token`).
 
-1. Install Tailscale on the MacBook Air and phone and sign in to the same tailnet as the PC.
-2. On the PC create a token (one time): `just remote token` (or `just remote rotate` later).
-3. On the PC enable Serve (choose the syntax of your Tailscale version; `tailscale serve --help` shows it):
-   ```powershell
-   tailscale serve --bg 8765
-   # or on older versions: tailscale serve --bg http://127.0.0.1:8765
-   ```
-   If it prints *“Serve is not enabled on your tailnet”*, open the link it prints once, then rerun the command. `tailscale serve status` should show `https://tba-server.tail8ac87b.ts.net -> http://127.0.0.1:8765`.
-4. Check the URL and token: `just remote status` prints the local URL, the Tailscale HTTPS URL and a ready link. Or use `just remote url`.
-5. On the MacBook or phone open:
+1. Install Tailscale on the MacBook Air and phone and sign in to the same tailnet as the PC (the MacBook already has Tailscale 1.104.6 installed and connected as `pauls-laptop`, `100.118.243.33`).
+2. On the PC, `just remote status` prints the local URL, the Tailscale HTTPS URL and a ready link (with token). To rotate the token later use `just remote rotate`.
+3. On the MacBook or phone open:
    - Voice console: `https://tba-server.tail8ac87b.ts.net/remote?token=<TOKEN>`
    - Full dashboard: `https://tba-server.tail8ac87b.ts.net/?token=<TOKEN>`
-   The first visit sets the cookie and redirects to `/remote` (or `/`). Allow microphone access when the browser asks. Add the voice console to the home screen for an app-like icon.
+   The first visit sets the cookie and redirects to `/remote` (or `/`). Allow microphone access when the browser asks. Add the voice console to the home screen for an app-like icon. On the MacBook, use the native **GPT-Live.app** on the Desktop (section 4) instead of a browser tab.
 
-Why this is best: valid HTTPS (so `getUserMedia` works), no port forwarding, only devices in your tailnet can reach it, and TLS terminates at Tailscale. The token is a second layer in front of Tailscale ACLs. Turn it off with `tailscale serve reset` if needed.
+If Serve is ever disabled (`tailscale serve reset`) or the tailnet setting is turned off, `tailscale serve --bg 8765` prints an enable link like `https://login.tailscale.com/f/serve?node=…`; open it once as tailnet admin and rerun the command. `tailscale serve status` should show the proxy line above.
+
+Why this is best: valid HTTPS (so `getUserMedia` works), no port forwarding, only devices in your tailnet can reach it, and TLS terminates at Tailscale. The token is a second layer in front of Tailscale ACLs. Note the PC is a tagged device (`tag:lab-router`) while the MacBook is user-owned (`pmb2@github`), so Taildrop is unavailable between them, but Serve/HTTPS works normally.
 
 ### Option B — Cloudflare Tunnel (no VPN app on the phone)
 
@@ -97,9 +92,24 @@ Security: anyone with both the URL and the token can control the PC. Keep the to
 - Forwarding TCP 8765 on your router: no TLS → browser microphone is blocked and the dashboard is exposed unauthenticated unless a token is set.
 - Direct LAN HTTP: same problem; browsers only allow `getUserMedia` on `https://` or `http://localhost`. Use a WireGuard/Tailscale/tunnel in front.
 
-## 4. Using the remote voice console (`/remote`)
+## 4. Using the remote voice console (`/remote`) — and the macOS app
 
 ![Remote voice console on a phone: session card, large push-to-talk orb and conversation area](images/remote.png)
+
+### Native MacBook app — `GPT-Live.app` on the Desktop
+
+A native macOS app (Swift + `WKWebView`) is installed at `~/Desktop/GPT-Live.app` on `pauls-laptop` (`pb@Pauls-Laptop`, macOS 14.6.1, arm64). Double-click **GPT-Live** on the Desktop to open the remote voice console in a dark 520×900 window:
+
+- Loads `https://tba-server.tail8ac87b.ts.net/remote` with the dashboard token from `GPT-Live.app/Contents/Resources/config.json`; the PC sets the cookie and redirects to the clean URL. It works over Tailscale even when Safari is closed.
+- Requests microphone access once on first launch (macOS prompt **“GPT-Live Would Like to Access the Microphone”** → click **Allow**; if missed, enable it in System Settings → Privacy & Security → Microphone → GPT-Live). The app grants the `WKWebView` capture request and includes `NSMicrophoneUsageDescription` plus the audio-input entitlement.
+- Shows a clear dark error page (**Can't reach your PC**, **Retry now**, **Open Tailscale**) and retries every 5 seconds if the PC is asleep/offline or Tailscale is disconnected.
+- `View → Open Full Dashboard in Browser` (⌘D) / the page's `Full dashboard ↗` link opens `/` in the default browser; `View → Reload` is ⌘R; `View → Open Tailscale` launches Tailscale.app. Standard Edit menu (copy/paste) and dark title bar.
+- Source, build script and rebuild steps: [`macos/README.md`](../macos/README.md) (`macos/GPTLive.swift`, `macos/Info.plist`, `macos/build-app.sh`, `macos/icon.png`, `macos/config.example.json`; the real `config.json` with the token is inside the app bundle and gitignored in the repo). Rebuild with `bash macos/build-app.sh ~/Desktop/GPT-Live.app macos/config.json macos/icon.png` on the Mac.
+- If you rotate the token on the PC (`just remote rotate`), either enter the new token in the app's Unlock page or update `Contents/Resources/config.json` in the app bundle / rebuild the app.
+
+The PC side starts the dashboard hidden at every logon through the Startup shortcut `GPT-Live Dashboard` (created with `just dash autostart`, removed with `just dash no-autostart`; runs `pythonw launcher.py --no-open`). Combined with Tailscale Serve and the Mac app, after a reboot both ends come back with one click on the Mac Desktop.
+
+### In any browser
 
 1. Open the HTTPS URL. If this is the first visit, enter the token from `just remote token` / `just remote status`.
 2. **Session card** shows the state pill, live model, masked run id, current voice engine, **Start session** and **Stop**. Start uses the settings saved in `apps/screen-agent/.data/settings.json` (target display, minutes, voice on, live model, TTS engine/voice). Start it from here or from the full dashboard. The talk orb is disabled until a session is live.
@@ -131,10 +141,14 @@ All endpoints require the token when one is configured (cookie, header or `?toke
 
 ```powershell
 just remote token          # create/print the token file (apps/screen-agent/.data/dashboard-token.txt)
-just remote rotate         # replace it (old cookies stop working immediately)
+just remote rotate         # replace it (old cookies stop working immediately; update the Mac app token too)
 just remote status         # token state, local URLs, Tailscale URL, Serve/Cloudflare hints (add --json)
 just remote url            # print the best remote voice console URL (Tailscale HTTPS when available)
+just dash autostart        # start the dashboard hidden at Windows logon (Startup shortcut "GPT-Live Dashboard")
+just dash no-autostart     # remove the logon autostart shortcut
 ```
+
+macOS app build: `bash macos/build-app.sh ~/Desktop/GPT-Live.app macos/config.json macos/icon.png` (run on the Mac; see [`macos/README.md`](../macos/README.md)).
 
 `DASHBOARD_TOKEN` in the environment overrides the token file (see `.env.example`). To disable auth locally, delete `.data/dashboard-token.txt` and unset `DASHBOARD_TOKEN`. The desktop launcher keeps working with auth enabled because its health check uses `/api/health`; `just dash status`, `just dash stop` and `python launcher.py --status` are unaffected.
 
@@ -167,6 +181,8 @@ just remote url            # print the best remote voice console URL (Tailscale 
 | `apps/screen-agent/tts_cli.py` | `serve` now handles `transcribe`; new CLI `transcribe PATH [--model M] [--json]` |
 | `just/remote/mod.just` | `just remote token|rotate|status|url` |
 | `apps/dashboard/tests/test_server.py` | Auth tests (401/health/login/cookie/header/query/redirect, token file/env precedence) and remote voice tests (upload/transcribe/control ask/errors, replies/audio serving, preview worker transcribe, remote page self-contained/icon) |
+| `macos/GPTLive.swift`, `Info.plist`, `build-app.sh`, `icon.png`, `config.example.json`, `README.md` | Native macOS `WKWebView` app for the desktop: token config, microphone permission, error/retry page, menus, icon build, ad-hoc signing |
+| `scripts/install-autostart.ps1`, `scripts/create-shortcut.ps1` | Windows Startup shortcut (`just dash autostart`) and Desktop shortcut (`just dash shortcut`) creators |
 | `docs/images/remote.png` | Phone-width screenshot of the remote voice console in a live session |
 
 Live verification performed on 2026-12-30 (this PC): Kokoro-generated WAV "What is on the screen right now?" uploaded to `/api/remote/voice` → transcribed in 4.3 s (text matched) → `control.jsonl` ask `from:"remote"` → reply event with `tts_engine:"chatterbox"`, `speech-1.wav` → `/api/remote/replies` returned audio URL → `/api/audio` served a 1.07 MB 24 kHz WAV → no errors (run `20261230-171520`). Playwright on a 390×844 viewport verified the Unlock page, token cookie redirect, remote page, live state, Start/Stop session, fake-microphone MediaRecorder upload path (422 empty speech handled cleanly), and no JS exceptions. With `DASHBOARD_TOKEN` set, `/api/state` is 401 without the token and 200 with cookie/Bearer/`?token=`, while `/api/health` stays 200 and the launcher reports running.

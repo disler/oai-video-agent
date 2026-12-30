@@ -23,6 +23,16 @@ status:
 shortcut name="GPT-Live Screen Agent":
     powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File "{{ justfile_directory() }}/scripts/create-shortcut.ps1" -Name "{{ name }}"
 
+# Start the dashboard server hidden automatically at Windows logon
+[windows]
+autostart:
+    powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File "{{ justfile_directory() }}/scripts/install-autostart.ps1"
+
+# Remove the Windows logon autostart shortcut
+[windows]
+no-autostart:
+    powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File "{{ justfile_directory() }}/scripts/install-autostart.ps1" -Remove
+
 # Play a recorded run again at a chosen speed (no paid call)
 replay run="latest" speed="1" backend_model="":
     uv run --no-project python server.py --replay "{{ run }}" --speed "{{ speed }}" --backend-model "{{ backend_model }}"

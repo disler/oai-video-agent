@@ -96,7 +96,8 @@ apply cleanly):
 | Speech | `apps/screen-agent/speak.py`, `transcribe.py` | Local fallback when `ELEVENLABS_API_KEY` is unset |
 | Local loop / speech (new files) | `local_live.py`, `local_speech.py`, `settings.py`, `screen_windows.py`, `tts_worker.py`, `tts_cli.py`, `voices/*.wav`, `tests/test_local_live.py` | Local OmniRoute loop, pluggable TTS (Chatterbox Turbo/Kokoro/Piper/SAPI), worker, voices, tests |
 | Dashboard | `apps/dashboard/{server.py,fold.py,index.html,remote.html,remote.py,README.md}`, `launcher.py`, `icon.{svg,png,ico}`, tests | Redesigned responsive UI, TTS settings/voices/upload/preview, remote voice console + token auth + audio endpoints, control API, free pricing, desktop launcher and shortcut artwork |
-| Tasks / scripts | `justfile`, `just/agent/mod.just`, `just/speech/mod.just`, `just/dash/mod.just`, `just/remote/mod.just`, `scripts/setup_speech.py`, `scripts/create-shortcut.ps1` | `[windows]` recipes, PowerShell shell, TTS setup/doctor/voices/say/bench, launcher/shortcut commands, remote token/status/URL helpers |
+| Tasks / scripts | `justfile`, `just/agent/mod.just`, `just/speech/mod.just`, `just/dash/mod.just`, `just/remote/mod.just`, `scripts/setup_speech.py`, `scripts/create-shortcut.ps1`, `scripts/install-autostart.ps1` | `[windows]` recipes, PowerShell shell, TTS setup/doctor/voices/say/bench, launcher/shortcut/autostart commands, remote token/status/URL helpers |
+| macOS app (new files) | `macos/{GPTLive.swift,Info.plist,build-app.sh,icon.png,config.example.json,README.md}` | Native `WKWebView` app for the remote voice console: token config, microphone permission, error/retry page, menus, icns build, ad-hoc signing |
 | Docs / config | `README.md`, `.env.example`, `.claude/skills/steer/SKILL.md`, `docs/*.md` | Windows/free-model guide, TTS engine research, remote access guide, upstream workflow, alternatives review, Windows steer instructions |
 | Tests | `apps/screen-agent/tests/*`, `apps/dashboard/tests/*` | Windows compatibility fixes plus local-loop, TTS, voice-upload/preview and control API tests |
 
@@ -162,11 +163,14 @@ the manual end-to-end checks are in
   `apps/screen-agent/.data/runs/`, uploaded voices in `.data/voices/`, TTS
   models in `.data/models/`, the remote token in
   `.data/dashboard-token.txt`, `apps/screen-agent/.venv/`, the Chatterbox venv
-  `apps/screen-agent/.tts-venv/`, and the Desktop `.lnk` shortcut. Recreate the
-  environment with `copy .env.example .env`, `just install`, `just speech setup`,
-  `just dash shortcut` and (for remote use) `just remote token`; the dashboard
-  writes `settings.json` on first save or it can be copied from the JSON block
-  in [`windows-and-free-models.md`](windows-and-free-models.md).
+  `apps/screen-agent/.tts-venv/`, `macos/config.json`, the Desktop `.lnk`
+  shortcuts, the Windows Startup shortcut `GPT-Live Dashboard`, and the
+  installed `~/Desktop/GPT-Live.app` on the MacBook. Recreate the environment
+  with `copy .env.example .env`, `just install`, `just speech setup`,
+  `just dash shortcut`, `just dash autostart` and (for remote use)
+  `just remote token`; the Mac app is rebuilt with `macos/build-app.sh`. The
+  dashboard writes `settings.json` on first save or it can be copied from the
+  JSON block in [`windows-and-free-models.md`](windows-and-free-models.md).
 
 ## If `gh repo fork` returns HTTP 403
 
