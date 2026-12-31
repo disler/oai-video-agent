@@ -258,10 +258,16 @@ body {
 }
 @keyframes bubbleIn { from { opacity: 0; transform: translateY(-5px) scale(.98); } to { opacity: 1; transform: none; } }
 .bubble-head {
-  display: flex; align-items: center; gap: 6px; margin-bottom: 5px; min-height: 12px;
+  display: flex; align-items: center; gap: 6px; margin-bottom: 4px; min-height: 16px;
   font-size: 9.5px; font-weight: 750; letter-spacing: .11em; text-transform: uppercase; color: var(--muted); line-height: 1.2;
 }
 .bubble-head .spacer { flex: 1; }
+.bubble-close {
+  width: 18px; height: 18px; margin: -2px -4px -2px 0; padding: 0; border: 0; border-radius: 50%;
+  background: transparent; color: var(--faint); font: 500 15px/1 var(--sans); display: grid; place-items: center;
+  cursor: pointer; transition: background .15s ease, color .15s ease;
+}
+.bubble-close:hover { background: rgba(255, 150, 96, .14); color: #fff; }
 .status-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); flex: none; }
 #wrap[data-state="live"] .status-dot { background: #ff9d6b; box-shadow: 0 0 7px rgba(255, 130, 76, .9); }
 #wrap[data-state="recording"] .status-dot { background: #ff7a45; box-shadow: 0 0 8px rgba(255, 107, 61, 1); }
@@ -382,6 +388,8 @@ body {
     <div class="text-bubble" id="textBubble" hidden>
       <div class="bubble-head">
         <span class="status-dot"></span><span id="statusLine">Ready</span>
+        <span class="spacer"></span>
+        <button type="button" class="bubble-close" id="bubbleCloseBtn" aria-label="Close popup" title="Close">&times;</button>
       </div>
       <div id="summaryText" class="idle">Tap the orb to talk to your screen agent.</div>
       <div class="mic-actions" hidden>
@@ -448,6 +456,7 @@ const EQ_IN = new Array(EQ_N).fill(0);
 const EQ_OUT = new Array(EQ_N).fill(0);
 
 const TEXT_LINGER_MS = 2800;
+const NOTICE_LINGER_MS = 5000;
 const AUTO_MAX_MS = 20000;
 const AUTO_SILENCE_MS = 550;
 const AUTO_MIN_MS = 280;
@@ -487,6 +496,9 @@ let speaking = false;
 let expanded = false;
 let latestText = "";
 let errorText = "";
+let errorHideAt = 0;
+let noticeTimer = null;
+let bubbleDismissed = false;
 let textHideAt = 0;
 let textTimer = null;
 let streaming = false;
@@ -494,7 +506,9 @@ let streamFull = "";
 let streamShown = 0;
 let streamTimer = null;
 let locked = false;
+let lockedHideAt = 0;
 let offline = false;
+let offlineHideAt = 0;
 let hostVisible = true;
 let replyTimer = null;
 let audioCtx = null;
@@ -584,6 +598,7 @@ function stopStream() {
 function startStream(text) {
   if (textTimer) { clearTimeout(textTimer); textTimer = null; }
   stopStream();
+  bubbleDismissed = false;
   latestText = text || "";
   textHideAt = 0;
   if (!latestText) { renderStatus(); return; }
@@ -611,11 +626,65 @@ function startStream(text) {
   };
   streamTimer = setTimeout(tick, 10);
 }
-function setMsg(text) {
-  errorText = text || "";
-  if (errorText) stopStream();
-  $("msg").textContent = errorText;
+function scheduleNoticeHide() {
+  if (noticeTimer) { clearTimeout(noticeTimer); noticeTimer = null; }
+  const now = Date.now();
+  const pending = [];
+  if (errorText && errorHideAt > now) pending.push(errorHideAt);
+  if (offline && offlineHideAt > now) pending.push(offlineHideAt);
+  if (locked && lockedHideAt > now) pending.push(lockedHideAt);
+  if (!pending.length) return;
+  const delay = Math.min(...pending) - now;
+  noticeTimer = setTimeout(() => {
+    noticeTimer = null;
+    const at = Date.now();
+    if (errorText && errorHideAt && at >= errorHideAt) {
+      errorText = "";
+      errorHideAt = 0;
+      $("msg").textContent = "";
+    }
+    if (offline && offlineHideAt && at >= offlineHideAt) offlineHideAt = 0;
+    if (locked && lockedHideAt && at >= lockedHideAt) lockedHideAt = 0;
+    renderStatus();
+    scheduleNoticeHide();
+  }, Math.max(20, delay + 30));
+}
+function clearErrorNotice() {
+  errorText = "";
+  errorHideAt = 0;
+  $("msg").textContent = "";
+}
+function dismissBubble() {
+  stopStream();
+  if (textTimer) { clearTimeout(textTimer); textTimer = null; }
+  latestText = "";
+  textHideAt = 0;
+  bubbleDismissed = true;
+  clearErrorNotice();
+  offlineHideAt = 0;
+  lockedHideAt = 0;
+  scheduleNoticeHide();
   renderStatus();
+}
+function setMsg(text) {
+  if (text) {
+    errorText = String(text);
+    errorHideAt = Date.now() + NOTICE_LINGER_MS;
+    bubbleDismissed = false;
+    stopStream();
+    $("msg").textContent = errorText;
+    scheduleNoticeHide();
+  } else {
+    clearErrorNotice();
+    scheduleNoticeHide();
+  }
+  renderStatus();
+}
+function markLocked() {
+  locked = true;
+  lockedHideAt = Date.now() + NOTICE_LINGER_MS;
+  bubbleDismissed = false;
+  scheduleNoticeHide();
 }
 function scheduleTextHide() {
   if (textTimer) { clearTimeout(textTimer); textTimer = null; }
@@ -629,12 +698,15 @@ function scheduleTextHide() {
 }
 
 function bubbleWanted() {
-  if (expanded) return false;
-  if (locked || offline || errorText) return true;
+  if (expanded || bubbleDismissed) return false;
+  const now = Date.now();
+  if (errorText && errorHideAt > now) return true;
+  if (offline && offlineHideAt > now) return true;
+  if (locked && lockedHideAt > now) return true;
   if (quietBusy) return false;
   if (recMode || busy || awaiting || speaking || streaming || micRequesting) return true;
-  if (latestText && Date.now() < textHideAt) return true;
-  if (wakeArmedUntil > Date.now()) return true;
+  if (latestText && now < textHideAt) return true;
+  if (wakeArmedUntil > now) return true;
   return false;
 }
 
@@ -654,16 +726,20 @@ function renderStatus() {
   $("panelStatus").textContent = label;
 
   const summary = $("summaryText");
+  const now = Date.now();
+  const lockedNotice = locked && lockedHideAt > now;
+  const offlineNotice = offline && offlineHideAt > now;
+  const activeError = Boolean(errorText && errorHideAt > now);
   let text = latestText;
   let idle = false;
   let showError = false;
-  if (locked) { text = "Locked — open GPT-Live to unlock."; idle = true; }
-  else if (offline) { text = "Dashboard unreachable. Retrying…"; idle = true; }
+  if (lockedNotice) { text = "Locked — open GPT-Live to unlock."; idle = true; }
+  else if (offlineNotice) { text = "Dashboard unreachable. Retrying…"; idle = true; }
   else if (recMode === "manual") { text = `Listening… ${fmtClock((performance.now() - recStartedAt) / 1000)} — tap the orb to stop.`; }
   else if (recMode === "auto") { text = `Hearing you… ${fmtClock((performance.now() - recStartedAt) / 1000)}`; }
   else if (busy || awaiting) { text = latestText || (busy ? "Sending to the PC…" : "Thinking…"); }
   else if (micRequesting) { text = "Requesting microphone access…"; }
-  else if (errorText) { text = errorText; showError = true; }
+  else if (activeError) { text = errorText; showError = true; }
   else if (streaming) { text = streamFull.slice(0, streamShown) || "…"; }
   else if (!text) {
     if (speaking) text = "Speaking…";
@@ -709,7 +785,7 @@ function renderStatus() {
   $("wakePhrase").disabled = Boolean(locked);
   if (document.activeElement !== $("wakePhrase") && $("wakePhrase").value !== wakePhrase) $("wakePhrase").value = wakePhrase;
   $("listenHint").textContent = autoListen ? (wakeEnabled ? `Auto · wake “${wakePhrase}”` : "Auto listen on") : "Auto listen off";
-  const micIssue = !locked && !offline && Boolean(errorText && errorText.indexOf("Microphone unavailable") === 0);
+  const micIssue = !locked && !offline && Boolean(activeError && errorText.indexOf("Microphone unavailable") === 0);
   for (const el of document.querySelectorAll(".mic-actions")) el.hidden = !micIssue;
   kickEq();
   notifyResize();
@@ -720,7 +796,7 @@ async function api(path, options = {}) {
   let data = {};
   try { data = await response.json(); } catch (err) { data = {}; }
   if (response.status === 401) {
-    locked = true;
+    markLocked();
     stopAutoListen(true);
     cancelRecorder();
     renderStatus();
@@ -789,6 +865,7 @@ function clearChat() {
 
 function onAskQueued(text) {
   stopStream();
+  bubbleDismissed = false;
   if (textTimer) { clearTimeout(textTimer); textTimer = null; }
   feed.push({ role: "user", text, time: formatClock(Date.now()) });
   latestText = "You: " + text;
@@ -884,6 +961,7 @@ async function refreshState() {
   try {
     const data = await api("/api/state");
     offline = false;
+    offlineHideAt = 0;
     serverState = data;
     const previousRun = activeRun;
     activeRun = data.active_run || (data.session && data.session.run_id) || activeRun;
@@ -896,6 +974,7 @@ async function refreshState() {
       latestText = "";
       textHideAt = 0;
       errorText = "";
+      errorHideAt = 0;
       if (activeRun) await refreshReplies();
       else { feed = []; renderChat(); }
     } else if (activeRun && renderedRun === null) {
@@ -903,7 +982,15 @@ async function refreshState() {
     }
     renderStatus();
   } catch (err) {
-    if (!locked) { offline = true; renderStatus(); }
+    if (!locked) {
+      if (!offline) {
+        offline = true;
+        offlineHideAt = Date.now() + NOTICE_LINGER_MS;
+        bubbleDismissed = false;
+        scheduleNoticeHide();
+      }
+      renderStatus();
+    }
   }
 }
 
@@ -1031,8 +1118,8 @@ function readRms() {
 function clearMicError() {
   micError = "";
   if (errorText && errorText.indexOf("Microphone unavailable") === 0) {
-    errorText = "";
-    $("msg").textContent = "";
+    clearErrorNotice();
+    scheduleNoticeHide();
   }
 }
 async function requestMicAccess() {
@@ -1042,6 +1129,7 @@ async function requestMicAccess() {
     return;
   }
   clearMicError();
+  bubbleDismissed = false;
   micRequesting = true;
   renderStatus();
   try {
@@ -1070,10 +1158,10 @@ function scheduleMicRetry() {
   if (!autoListen || !hostVisible || locked) return;
   micRetryTimer = setTimeout(() => {
     micRetryTimer = null;
-    startAutoListen();
+    startAutoListen(false);
   }, 3500);
 }
-async function startAutoListen() {
+async function startAutoListen(showError = true) {
   if (!autoListen || !hostVisible || locked) return;
   if (vadTimer || micStarting) return;
   if (micRetryTimer) { clearTimeout(micRetryTimer); micRetryTimer = null; }
@@ -1088,7 +1176,8 @@ async function startAutoListen() {
   } catch (err) {
     micError = err.message || err.name || String(err);
     stopVadTimer();
-    if (!locked) setMsg("Microphone unavailable: " + micError);
+    // Silent background retries must not keep re-showing the error popup.
+    if (!locked && showError) setMsg("Microphone unavailable: " + micError);
     scheduleMicRetry();
   } finally {
     micStarting = false;
@@ -1187,8 +1276,9 @@ async function startRecorder(mode) {
     recorder.onstop = onRecorderStop;
     recorderRef = recorder;
     recorder.start();
-    errorText = "";
-    $("msg").textContent = "";
+    clearErrorNotice();
+    bubbleDismissed = false;
+    scheduleNoticeHide();
     renderStatus();
     if (recordTimer) clearInterval(recordTimer);
     recordTimer = setInterval(() => {
@@ -1261,7 +1351,7 @@ async function uploadVoice(blob) {
   });
   const data = await response.json().catch(() => ({}));
   if (response.status === 401) {
-    locked = true;
+    markLocked();
     stopAutoListen(true);
     renderStatus();
     throw new Error("Locked. Open GPT-Live to unlock.");
@@ -1277,7 +1367,7 @@ async function uploadTranscribe(blob) {
   });
   const data = await response.json().catch(() => ({}));
   if (response.status === 401) {
-    locked = true;
+    markLocked();
     stopAutoListen(true);
     renderStatus();
     throw new Error("Locked. Open GPT-Live to unlock.");
@@ -1358,8 +1448,9 @@ async function handleAutoUtterance(blob) {
     else { renderStatus(); return; }
     if (!command) {
       wakeArmedUntil = Date.now() + 8000;
+      bubbleDismissed = false;
       latestText = "Wake word heard — go ahead.";
-      textHideAt = Date.now() + 8000;
+      textHideAt = Date.now() + NOTICE_LINGER_MS;
       scheduleTextHide();
       renderStatus();
       return;
@@ -1448,6 +1539,7 @@ async function ensureLiveSession() {
 async function askText(text) {
   if (locked) return false;
   stopStream();
+  bubbleDismissed = false;
   errorText = "";
   $("msg").textContent = "";
   await ensureAudio();
@@ -1551,6 +1643,7 @@ window.__overlayDiag = () => ({
   vadTicks,
   noiseFloor: Number(noiseFloor.toFixed(4)),
   recMode, busy, awaiting, speaking, quietBusy, micError, micRetry: Boolean(micRetryTimer), micRequesting, offline, locked,
+  bubbleDismissed, errorText, errorActive: Boolean(errorText && errorHideAt > Date.now()), errorHideAt,
   eqRunning, eqActive: eqActive(),
   streaming, streamShown, streamLength: streamFull.length, latestText,
   bubbleHidden: textBubble.hidden, panelHidden: panel.hidden,
@@ -1804,8 +1897,8 @@ function setAutoListen(value) {
     startAutoListen();
   } else {
     if (errorText && errorText.indexOf("Microphone unavailable") === 0) {
-      errorText = "";
-      $("msg").textContent = "";
+      clearErrorNotice();
+      scheduleNoticeHide();
     }
     stopAutoListen(true);
   }
@@ -1819,6 +1912,10 @@ $("muteBtn").addEventListener("click", (event) => {
   setAutoListen(!autoListen);
 });
 $("clearChatBtn").addEventListener("click", clearChat);
+$("bubbleCloseBtn").addEventListener("click", (event) => {
+  event.stopPropagation();
+  dismissBubble();
+});
 $("wakeToggle").addEventListener("change", (event) => {
   wakeEnabled = event.target.checked;
   saveSetting("gptlive.overlay.wakeEnabled", wakeEnabled ? "1" : "0");
