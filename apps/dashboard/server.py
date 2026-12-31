@@ -1196,6 +1196,49 @@ def _pid_alive(pid):
     return True
 
 
+def _pid_created_at(pid):
+    """Windows process creation time as an epoch timestamp (None on failure)."""
+    if os.name != "nt" or not isinstance(pid, int) or pid <= 0:
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.windll.kernel32
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        kernel32.OpenProcess.argtypes = [ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
+        kernel32.GetProcessTimes.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(wintypes.FILETIME),
+            ctypes.POINTER(wintypes.FILETIME),
+            ctypes.POINTER(wintypes.FILETIME),
+            ctypes.POINTER(wintypes.FILETIME),
+        ]
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        handle = kernel32.OpenProcess(0x1000, 0, int(pid))
+        if not handle:
+            return None
+        try:
+            created = wintypes.FILETIME()
+            exited = wintypes.FILETIME()
+            kernel = wintypes.FILETIME()
+            user = wintypes.FILETIME()
+            if not kernel32.GetProcessTimes(
+                handle,
+                ctypes.byref(created),
+                ctypes.byref(exited),
+                ctypes.byref(kernel),
+                ctypes.byref(user),
+            ):
+                return None
+            ticks = (created.dwHighDateTime << 32) | created.dwLowDateTime
+            return ticks / 10_000_000 - 11_644_473_600
+        finally:
+            kernel32.CloseHandle(handle)
+    except Exception:
+        return None
+
+
 def _wait_pid(pid, seconds):
     """Wait up to ``seconds`` for an adopted pid to exit."""
     deadline = time.monotonic() + max(0.0, seconds)
@@ -1263,9 +1306,17 @@ class SessionManager:
         if not isinstance(pid, int) or not _pid_alive(pid):
             self._clear_state()
             return
-        self.pid = pid
         started = data.get("started_at")
-        self.started_at = float(started) if isinstance(started, (int, float)) else None
+        started_at = float(started) if isinstance(started, (int, float)) else None
+        if os.name == "nt":
+            # Guard against pid reuse after a reboot: only adopt when the OS
+            # process creation time matches the recorded session start.
+            created = _pid_created_at(pid)
+            if started_at is None or created is None or abs(created - started_at) > 20.0:
+                self._clear_state()
+                return
+        self.pid = pid
+        self.started_at = started_at
         run_id = data.get("run_id")
         self.run_id = run_id if isinstance(run_id, str) and run_id else None
         known = data.get("known_runs")

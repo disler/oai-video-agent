@@ -1492,6 +1492,8 @@ class ApiSessionTests(ApiTestCase):
         # the still-running pid and refuses to spawn a duplicate session.
         with mock.patch.object(
             dashboard_server, "_pid_alive", side_effect=lambda pid: pid == proc.pid
+        ), mock.patch.object(
+            dashboard_server, "_pid_created_at", return_value=saved["started_at"]
         ):
             reloaded = dashboard_server.SessionManager(self.server)
             adopted = reloaded.status([])
