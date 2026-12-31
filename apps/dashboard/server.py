@@ -907,7 +907,20 @@ def run_replies(server, wanted="latest"):
                 "tts_voice": event.get("tts_voice"),
             }
         )
-    return {"ok": True, "run": run["id"], "total": len(replies), "replies": replies[-30:]}
+    partial = ""
+    try:
+        partial_path = folder / "partial.txt"
+        if time.time() - partial_path.stat().st_mtime <= 15.0:
+            partial = partial_path.read_text(encoding="utf-8", errors="replace").strip()[-4000:]
+    except OSError:
+        partial = ""
+    return {
+        "ok": True,
+        "run": run["id"],
+        "total": len(replies),
+        "partial": partial,
+        "replies": replies[-30:],
+    }
 
 
 def live_run_for_question(server, wanted=None):
@@ -1140,6 +1153,17 @@ class TtsPreviewService:
             "model": answer.get("model"),
             "seconds": answer.get("seconds"),
         }
+
+    def warm(self, model=None):
+        """Start the persistent worker and preload faster-whisper before the first voice turn."""
+        payload = {
+            "cmd": "warm",
+            "model": model or os.environ.get("WHISPER_MODEL", "base"),
+        }
+        try:
+            return self.request(payload, timeout=float(os.environ.get("TTS_WARM_TIMEOUT", "180")))
+        except Exception as exc:
+            return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
 
 
 def _fmt_number(value):
@@ -2496,6 +2520,10 @@ def run_once(argv):
         write_state(server.data_dir, url, server.server_address[1])
     except OSError:
         pass
+    if not folder and os.environ.get("GPT_LIVE_NO_PREWARM") != "1":
+        # Warm the persistent speech worker (faster-whisper) in the background so
+        # the first remote/overlay voice turn does not pay the model load.
+        threading.Thread(target=server.preview.warm, daemon=True, name="preview-warm").start()
     if folder:
         threading.Thread(
             target=replay,

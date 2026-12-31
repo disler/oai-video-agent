@@ -2390,6 +2390,16 @@ class RemoteVoiceTests(ApiTestCase):
         self.assertEqual(body["run"], run_id)
         status, body = self.get_json("/api/remote/replies?run=unknown")
         self.assertEqual(body["run"], run_id)
+        # In-flight partial text is exposed while fresh; stale partial files are ignored.
+        partial_path = self.runs / run_id / "partial.txt"
+        partial_path.write_text("Streaming partial text", encoding="utf-8")
+        status, body = self.get_json(f"/api/remote/replies?run={run_id}")
+        self.assertEqual(body["partial"], "Streaming partial text")
+        stale = time.time() - 60
+        os.utime(partial_path, (stale, stale))
+        status, body = self.get_json(f"/api/remote/replies?run={run_id}")
+        self.assertEqual(body["partial"], "")
+        partial_path.unlink()
 
     def test_remote_replies_with_no_runs(self):
         status, body = self.get_json("/api/remote/replies")
@@ -2421,6 +2431,32 @@ class RemoteVoiceTests(ApiTestCase):
         with mock.patch.object(dashboard_server, "agent_python", return_value=[sys.executable]):
             result = service.transcribe(source, "base")
         self.assertEqual(result, {"text": "hello from whisper", "model": "base", "seconds": 0.42})
+
+    def test_preview_service_warm_round_trip(self):
+        fake_screen = self.temp / "warm-screen"
+        fake_screen.mkdir()
+        (fake_screen / "tts_cli.py").write_text(
+            "import json, sys\n"
+            "for line in sys.stdin:\n"
+            "    req = json.loads(line)\n"
+            "    if req.get('cmd') == 'warm':\n"
+            "        print(json.dumps({'ok': True, 'warmed': True, 'model': req.get('model'), 'seconds': 0.01}), flush=True)\n"
+            "    else:\n"
+            "        print(json.dumps({'ok': False, 'error': 'unexpected'}), flush=True)\n",
+            encoding="utf-8",
+        )
+        fake_server = types.SimpleNamespace(
+            screen_agent=fake_screen,
+            data_dir=self.temp / "warm-data",
+            popen=subprocess.Popen,
+        )
+        service = dashboard_server.TtsPreviewService(fake_server)
+        self.addCleanup(service.close)
+        with mock.patch.object(dashboard_server, "agent_python", return_value=[sys.executable]):
+            result = service.warm("base")
+        self.assertEqual(
+            result, {"ok": True, "warmed": True, "model": "base", "seconds": 0.01}
+        )
 
     def test_remote_page_is_self_contained_and_has_voice_controls(self):
         import base64
@@ -2509,6 +2545,10 @@ class RemoteVoiceTests(ApiTestCase):
             "function dismissBubble",
             "scheduleNoticeHide",
             "NOTICE_LINGER_MS",
+            "function runLocalCommand",
+            "function showNotice",
+            "partialActive",
+            "data.partial",
             'from: "remote"',
             "/api/remote/voice?run=",
             "/api/remote/transcribe",

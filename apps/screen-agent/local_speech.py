@@ -867,6 +867,38 @@ def write_wav(path: Path, pcm: bytes, rate: int = 16000, channels: int = 1, widt
     return path
 
 
+def concat_wavs(paths, output: Path) -> Path:
+    """Join PCM WAV segments with identical format into one WAV file."""
+    files = [Path(path) for path in paths if Path(path).is_file()]
+    if not files:
+        raise ValueError("No audio segments to join.")
+    with wave.open(str(files[0]), "rb") as first:
+        channels = first.getnchannels()
+        width = first.getsampwidth()
+        rate = first.getframerate()
+        comptype = first.getcomptype()
+        frames = [first.readframes(first.getnframes())]
+    for path in files[1:]:
+        with wave.open(str(path), "rb") as audio:
+            if (
+                audio.getnchannels(),
+                audio.getsampwidth(),
+                audio.getframerate(),
+                audio.getcomptype(),
+            ) != (channels, width, rate, comptype):
+                raise ValueError("Audio segments have different WAV formats.")
+            frames.append(audio.readframes(audio.getnframes()))
+    output = Path(output)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(output), "wb") as joined:
+        joined.setnchannels(channels)
+        joined.setsampwidth(width)
+        joined.setframerate(rate)
+        for chunk in frames:
+            joined.writeframes(chunk)
+    return output
+
+
 def _whisper_command() -> list[str] | None:
     """Find the local Whisper CLI, including the current user's Python installs."""
     found = shutil.which("whisper")
@@ -906,6 +938,34 @@ def _faster_whisper_audio(path: Path):
         return None
 
 
+def warm_transcriber(model: str | None = None) -> bool:
+    """Load the faster-whisper model into this process so the next STT is warm.
+
+    Used by the persistent ``tts_cli.py serve`` worker at startup / prewarm so
+    the first voice command does not pay the ~1.5 s model load. Returns False
+    when faster-whisper is unavailable or fails to load (the CLI fallback still
+    works).
+    """
+    global _FASTER_MODEL, _FASTER_MODEL_NAME, _FASTER_DISABLED
+    model = model or os.environ.get("WHISPER_MODEL", "base")
+    if _FASTER_DISABLED:
+        return False
+    try:
+        from faster_whisper import WhisperModel  # type: ignore
+    except ImportError:
+        _FASTER_DISABLED = True
+        return False
+    try:
+        with _FASTER_LOCK:
+            if _FASTER_MODEL is None or _FASTER_MODEL_NAME != model:
+                _FASTER_MODEL = WhisperModel(model, device="cpu", compute_type="int8")
+                _FASTER_MODEL_NAME = model
+        return True
+    except Exception:
+        _FASTER_DISABLED = True
+        return False
+
+
 def transcribe_file(path: Path, model: str | None = None) -> str:
     """Transcribe a WAV/audio file using local Whisper (or faster-whisper when installed)."""
     path = Path(path)
@@ -916,24 +976,17 @@ def transcribe_file(path: Path, model: str | None = None) -> str:
     # by a user. It keeps the model loaded in this process, so after the first call
     # a short utterance transcribes in a fraction of a second instead of reloading
     # the whisper CLI model (~4 s).
-    global _FASTER_MODEL, _FASTER_MODEL_NAME, _FASTER_DISABLED
+    global _FASTER_DISABLED
     if not _FASTER_DISABLED:
-        try:
-            from faster_whisper import WhisperModel  # type: ignore
-
-            samples = _faster_whisper_audio(path)
-            if samples is not None:
-                if _FASTER_MODEL is None or _FASTER_MODEL_NAME != model:
-                    _FASTER_MODEL = WhisperModel(model, device="cpu", compute_type="int8")
-                    _FASTER_MODEL_NAME = model
+        samples = _faster_whisper_audio(path)
+        if samples is not None and warm_transcriber(model):
+            try:
                 segments, _info = _FASTER_MODEL.transcribe(samples, language="en", vad_filter=True)
                 return " ".join(segment.text.strip() for segment in segments).strip()
-        except ImportError:
-            _FASTER_DISABLED = True
-        except Exception:
-            # Missing model download, a broken optional install, etc.: fall back
-            # to the whisper CLI so voice still works.
-            _FASTER_DISABLED = True
+            except Exception:
+                # Missing model download, a broken optional install, etc.: fall
+                # back to the whisper CLI so voice still works.
+                _FASTER_DISABLED = True
     command = _whisper_command()
     if not command:
         raise RuntimeError(
@@ -980,6 +1033,7 @@ def transcribe_file(path: Path, model: str | None = None) -> str:
 _FASTER_MODEL = None
 _FASTER_MODEL_NAME = None
 _FASTER_DISABLED = False
+_FASTER_LOCK = threading.Lock()
 
 
 class Microphone:

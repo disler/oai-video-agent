@@ -19,6 +19,7 @@ import argparse
 import json
 import os
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -236,6 +237,16 @@ def serve() -> int:
         proto.write(json.dumps(payload, separators=(",", ":")) + "\n")
         proto.flush()
 
+    # Prewarm local Whisper (faster-whisper) in the background so the first
+    # transcription request is warm instead of paying the model load.
+    def _preload_transcriber() -> None:
+        try:
+            local_speech.warm_transcriber(os.environ.get("WHISPER_MODEL", "base"))
+        except Exception:
+            pass
+
+    threading.Thread(target=_preload_transcriber, daemon=True, name="whisper-preload").start()
+
     for raw in sys.stdin:
         line = raw.strip()
         if not line:
@@ -259,6 +270,18 @@ def serve() -> int:
             elif command == "warmup":
                 info = local_speech.warmup(request.get("engine"))
                 respond({"ok": True, **info})
+            elif command == "warm":
+                model = request.get("model") or os.environ.get("WHISPER_MODEL", "base")
+                started = time.perf_counter()
+                warmed = local_speech.warm_transcriber(model)
+                respond(
+                    {
+                        "ok": True,
+                        "warmed": bool(warmed),
+                        "model": model,
+                        "seconds": round(time.perf_counter() - started, 3),
+                    }
+                )
             elif command == "transcribe":
                 source = request.get("path")
                 if not isinstance(source, str) or not Path(source).is_file():

@@ -495,6 +495,8 @@ let quietBusy = false;
 let speaking = false;
 let expanded = false;
 let latestText = "";
+let lastUserText = "";
+let partialActive = false;
 let errorText = "";
 let errorHideAt = 0;
 let noticeTimer = null;
@@ -513,6 +515,7 @@ let hostVisible = true;
 let replyTimer = null;
 let audioCtx = null;
 let currentSource = null;
+let fallbackAudio = null;
 let playbackAnalyser = null;
 let inputFreq = null;
 let outputFreq = null;
@@ -599,6 +602,7 @@ function startStream(text) {
   if (textTimer) { clearTimeout(textTimer); textTimer = null; }
   stopStream();
   bubbleDismissed = false;
+  partialActive = false;
   latestText = text || "";
   textHideAt = 0;
   if (!latestText) { renderStatus(); return; }
@@ -718,7 +722,7 @@ function renderStatus() {
   else if (recMode === "manual") { state = "recording"; label = "Listening"; }
   else if (recMode === "auto") { state = "recording"; label = "Hearing you"; }
   else if (busy) { state = "thinking"; label = "Sending"; }
-  else if (awaiting) { state = "thinking"; label = "Thinking"; }
+  else if (awaiting) { state = "thinking"; label = partialActive ? "Streaming" : "Thinking"; }
   else if (speaking) { state = "speaking"; label = "Speaking"; }
   else if (isLive()) { state = "live"; label = "Live"; }
   wrap.dataset.state = state;
@@ -856,8 +860,11 @@ function clearChat() {
   clearedRun = activeRun;
   feed = [];
   latestText = "";
+  lastUserText = "";
+  partialActive = false;
   textHideAt = 0;
   errorText = "";
+  errorHideAt = 0;
   $("msg").textContent = "";
   renderChat();
   renderStatus();
@@ -866,6 +873,8 @@ function clearChat() {
 function onAskQueued(text) {
   stopStream();
   bubbleDismissed = false;
+  lastUserText = text;
+  partialActive = false;
   if (textTimer) { clearTimeout(textTimer); textTimer = null; }
   feed.push({ role: "user", text, time: formatClock(Date.now()) });
   latestText = "You: " + text;
@@ -903,6 +912,22 @@ async function refreshReplies() {
       renderStatus();
       return;
     }
+    // Live partial text streamed from the model while the reply is still generating.
+    if (awaiting && typeof data.partial === "string") {
+      const partial = data.partial.trim();
+      if (partial) {
+        if (latestText !== partial || !partialActive) {
+          latestText = partial;
+          partialActive = true;
+          textHideAt = 0;
+          renderStatus();
+        }
+      } else if (partialActive || (lastUserText && latestText !== "You: " + lastUserText)) {
+        partialActive = false;
+        latestText = lastUserText ? "You: " + lastUserText : latestText;
+        renderStatus();
+      }
+    }
     if (total < replyTotal) replyTotal = total;
     const newCount = Math.max(0, total - replyTotal);
     if (!newCount) {
@@ -930,11 +955,13 @@ async function refreshReplies() {
     }
     renderChat();
     errorText = "";
+    errorHideAt = 0;
     $("msg").textContent = "";
     const last = fresh[fresh.length - 1];
     const replyText = last.text || latestText;
     const wasAwaiting = awaiting;
     awaiting = false;
+    partialActive = false;
     latestText = replyText;
     if (replyText) startStream(replyText);
     else renderStatus();
@@ -972,6 +999,8 @@ async function refreshState() {
       replyTotal = 0;
       clearedRun = null;
       latestText = "";
+      lastUserText = "";
+      partialActive = false;
       textHideAt = 0;
       errorText = "";
       errorHideAt = 0;
@@ -1018,6 +1047,10 @@ function finishSpeaking() {
 }
 async function playReply(entry) {
   if (!entry || !entry.audio_url || locked) return;
+  if (fallbackAudio) {
+    try { fallbackAudio.pause(); } catch (err) { /* ignore */ }
+    fallbackAudio = null;
+  }
   if (currentSource) {
     const old = currentSource;
     currentSource = null;
@@ -1049,9 +1082,14 @@ async function playReply(entry) {
   } catch (err) {
     try {
       const audio = new Audio(entry.audio_url);
-      audio.onended = () => finishSpeaking();
+      fallbackAudio = audio;
+      audio.onended = () => {
+        if (fallbackAudio === audio) fallbackAudio = null;
+        finishSpeaking();
+      };
       await audio.play();
     } catch (fallbackError) {
+      fallbackAudio = null;
       speaking = false;
       listenPausedUntil = Date.now() + 900;
       setMsg("Audio playback was blocked. Expand and press Replay.");
@@ -1420,29 +1458,100 @@ function matchWake(text) {
   return { matched: false, rest: "" };
 }
 
+function normalizeCommand(text) {
+  return String(text || "").toLowerCase().replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
+}
+function showNotice(text, ms = NOTICE_LINGER_MS) {
+  stopStream();
+  bubbleDismissed = false;
+  partialActive = false;
+  latestText = text;
+  textHideAt = Date.now() + ms;
+  scheduleTextHide();
+  renderStatus();
+}
+function stopSpeakingLocal() {
+  if (fallbackAudio) {
+    try { fallbackAudio.pause(); } catch (err) { /* ignore */ }
+    fallbackAudio = null;
+  }
+  const old = currentSource;
+  currentSource = null;
+  if (old) { try { old.stop(); } catch (err) { /* ignore */ } }
+  if (speaking) {
+    speaking = false;
+    listenPausedUntil = Date.now() + 600;
+  }
+  textHideAt = Date.now() + TEXT_LINGER_MS;
+  scheduleTextHide();
+}
+// Zero-turn local commands (BUA Dive style): handled in the overlay without a
+// model/PC round trip when the utterance came through local transcription.
+function runLocalCommand(text) {
+  const clean = normalizeCommand(text);
+  if (!clean) return false;
+  const has = (phrases) => phrases.includes(clean);
+  if (has(["mute", "mute listening", "mute microphone", "mute the mic", "mute the microphone", "stop listening", "stop the mic", "stop microphone", "quiet listening"])) {
+    setAutoListen(false);
+    showNotice("Muted — click the mic icon to listen again.");
+    return true;
+  }
+  if (has(["unmute", "start listening", "resume listening", "listen again", "listen up"])) {
+    setAutoListen(true);
+    showNotice("Listening.");
+    return true;
+  }
+  if (has(["clear chat", "clear the chat", "clear conversation", "clear the conversation", "clear messages"])) {
+    clearChat();
+    showNotice("Chat cleared.");
+    return true;
+  }
+  if (has(["close popup", "close the popup", "close chat", "dismiss", "dismiss popup"])) {
+    dismissBubble();
+    return true;
+  }
+  if (has(["hide overlay", "hide the overlay", "hide widget", "hide the widget", "hide yourself"])) {
+    post({ type: "hide" });
+    window.gptLiveOverlay.setVisible(false);
+    return true;
+  }
+  if (has(["stop talking", "stop speaking", "be quiet", "shush", "quiet", "silence"])) {
+    stopSpeakingLocal();
+    showNotice("Stopped speaking.");
+    return true;
+  }
+  if (has(["stop session", "end session", "stop the session", "end the session"])) {
+    stopSession();
+    showNotice("Stopping session…");
+    return true;
+  }
+  return false;
+}
+
 async function handleAutoUtterance(blob) {
   if (locked) return;
   stopStream();
-  if (wakeEnabled) {
-    setMsg("");
-    quietBusy = true;
-    busy = true;
-    renderStatus();
-    let data;
-    try {
-      data = await uploadTranscribe(blob);
-    } catch (err) {
-      quietBusy = false;
-      busy = false;
-      setMsg(err.message || String(err));
-      return;
-    }
+  setMsg("");
+  quietBusy = true;
+  busy = true;
+  renderStatus();
+  let data;
+  try {
+    data = await uploadTranscribe(blob);
+  } catch (err) {
     quietBusy = false;
     busy = false;
-    const text = String(data.text || "").trim();
+    setMsg(err.message || String(err));
+    return;
+  }
+  quietBusy = false;
+  busy = false;
+  const text = String(data.text || "").trim();
+  let command = text;
+  if (wakeEnabled) {
     const armed = Date.now() <= wakeArmedUntil;
     const check = matchWake(text);
-    let command = "";
+    command = "";
     if (check.matched) { command = check.rest; wakeArmedUntil = 0; }
     else if (armed) { command = text; wakeArmedUntil = 0; }
     else { renderStatus(); return; }
@@ -1455,24 +1564,10 @@ async function handleAutoUtterance(blob) {
       renderStatus();
       return;
     }
-    await askText(command);
-    return;
   }
-  setMsg("");
-  if (!isLive()) {
-    const started = await ensureLiveSession();
-    if (!started) return;
-  }
-  busy = true;
-  renderStatus();
-  try {
-    const data = await uploadVoice(blob);
-    onAskQueued(data.text);
-  } catch (err) {
-    busy = false;
-    awaiting = false;
-    setMsg(err.message || String(err));
-  }
+  if (!command) { renderStatus(); return; }
+  if (runLocalCommand(command)) return;
+  await askText(command);
 }
 
 // ---------- sending / sessions ----------
@@ -1520,8 +1615,11 @@ async function ensureLiveSession() {
         replyTotal = 0;
         clearedRun = null;
         latestText = "";
+        lastUserText = "";
+        partialActive = false;
         textHideAt = 0;
         errorText = "";
+        errorHideAt = 0;
         await refreshReplies();
         busy = false;
         renderStatus();
@@ -1541,6 +1639,7 @@ async function askText(text) {
   stopStream();
   bubbleDismissed = false;
   errorText = "";
+  errorHideAt = 0;
   $("msg").textContent = "";
   await ensureAudio();
   if (!isLive()) {
@@ -1581,6 +1680,7 @@ async function sendTyped() {
   const input = $("askInput");
   const text = input.value.trim();
   if (!text || locked || busy || awaiting) return;
+  if (runLocalCommand(text)) { input.value = ""; return; }
   stopStream();
   setMsg("");
   await ensureAudio();
@@ -1644,6 +1744,7 @@ window.__overlayDiag = () => ({
   noiseFloor: Number(noiseFloor.toFixed(4)),
   recMode, busy, awaiting, speaking, quietBusy, micError, micRetry: Boolean(micRetryTimer), micRequesting, offline, locked,
   bubbleDismissed, errorText, errorActive: Boolean(errorText && errorHideAt > Date.now()), errorHideAt,
+  partialActive, lastUserText,
   eqRunning, eqActive: eqActive(),
   streaming, streamShown, streamLength: streamFull.length, latestText,
   bubbleHidden: textBubble.hidden, panelHidden: panel.hidden,

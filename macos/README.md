@@ -76,10 +76,15 @@ with a borderless transparent `NSPanel` that loads `/overlay` from the PC in a
   the left mute toggle releases the mic. Remote questions skip PC playback
   (`local_live._say` still synthesizes the WAV and logs `reply` immediately),
   so the Mac is the only device that speaks the answer.
-- **Streaming text + timestamps + Clear + × close:** replies stream into a
+- **Streaming text + timestamps + Clear + × close:** while the PC model is
+  generating, SSE partial text from `/api/remote/replies` (`partial`) appears
+  live in the popup with status **Streaming**; replies then stream into a
   compact bubble (36 ticks × 10 ms ≈ 0.36 s max) that stays while audio plays
   and auto-hides 2.8 s after text+audio finish; the popup header has a small
-  **×** to dismiss it immediately. Errors, offline/locked notices and the
+  **×** to dismiss it immediately. Auto-listen and wake-word utterances are
+  transcribed locally first and zero-turn local commands (`mute`, `start
+  listening`, `clear chat`, `close popup`, `hide overlay`, `stop talking`,
+  `stop session`) are handled by the overlay itself without a PC ask. Errors, offline/locked notices and the
   wake-word hint auto-hide after 5 s (mic error popups keep Allow
   microphone/Mic settings visible for 5 s while background retries stay
   silent). The dropdown view shows chat bubbles with local timestamps.

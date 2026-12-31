@@ -24,6 +24,9 @@ import base64
 import io
 import json
 import os
+import re
+import shutil
+import tempfile
 import time
 import wave
 from dataclasses import dataclass, field
@@ -96,8 +99,26 @@ def _extract_error(response: httpx.Response) -> str:
         return clip(response.text, 400)
 
 
+def _content_text(content) -> str:
+    if isinstance(content, list):
+        return "".join(
+            str(part.get("text") or "")
+            for part in content
+            if isinstance(part, dict) and part.get("type") in (None, "text", "output_text")
+        )
+    if content is None:
+        return ""
+    return str(content)
+
+
 class OmniRouteClient:
-    """Minimal async client for an OpenAI-compatible ``/chat/completions`` endpoint."""
+    """Minimal async client for an OpenAI-compatible ``/chat/completions`` endpoint.
+
+    Keeps one pooled ``httpx.AsyncClient`` alive for the session (warm TCP
+    keep-alive instead of a new connection per turn, like BUA Dive's warm
+    provider sessions) and supports SSE streaming so replies can be shown and
+    synthesized sentence by sentence before the model finishes.
+    """
 
     def __init__(
         self,
@@ -110,8 +131,33 @@ class OmniRouteClient:
         self.api_key = api_key or agent_settings.api_key()
         self.timeout = float(timeout or os.environ.get("OMNIROUTE_TIMEOUT", "120"))
         self.transport = transport  # httpx transport hook for tests
+        self._client = None
 
-    async def chat(self, messages, model, tools=None, max_tokens=None):
+    def _http(self) -> httpx.AsyncClient:
+        if self._client is None or self._client.is_closed:
+            options = {
+                "timeout": httpx.Timeout(self.timeout, connect=10.0),
+                "limits": httpx.Limits(
+                    max_connections=8, max_keepalive_connections=4, keepalive_expiry=300.0
+                ),
+            }
+            if self.transport is not None:
+                options["transport"] = self.transport
+            self._client = httpx.AsyncClient(**options)
+        return self._client
+
+    async def aclose(self) -> None:
+        client, self._client = self._client, None
+        if client is not None and not client.is_closed:
+            await client.aclose()
+
+    def _headers(self) -> dict:
+        return {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
+
+    def _body(self, messages, model, tools=None, max_tokens=None, stream=False) -> dict:
         body = {
             "model": model,
             "messages": messages,
@@ -120,19 +166,19 @@ class OmniRouteClient:
         if tools:
             body["tools"] = tools
             body["tool_choice"] = "auto"
-        headers = {
-            "Authorization": f"Bearer {self.api_key}",
-            "Content-Type": "application/json",
-        }
-        timeout = httpx.Timeout(self.timeout, connect=10.0)
-        options = {"timeout": timeout}
-        if self.transport is not None:
-            options["transport"] = self.transport
+        if stream:
+            body["stream"] = True
+        effort = (os.environ.get("OMNIROUTE_REASONING_EFFORT") or "").strip()
+        if effort:
+            body["reasoning_effort"] = effort
+        return body
+
+    async def chat(self, messages, model, tools=None, max_tokens=None):
+        body = self._body(messages, model, tools=tools, max_tokens=max_tokens)
         try:
-            async with httpx.AsyncClient(**options) as client:
-                response = await client.post(
-                    f"{self.base_url}/chat/completions", headers=headers, json=body
-                )
+            response = await self._http().post(
+                f"{self.base_url}/chat/completions", headers=self._headers(), json=body
+            )
         except httpx.HTTPError as exc:
             raise ModelCallError(f"OmniRoute request failed: {type(exc).__name__}: {exc}") from exc
         if response.status_code >= 400:
@@ -143,6 +189,152 @@ class OmniRouteClient:
             return response.json()
         except ValueError as exc:
             raise ModelCallError("OmniRoute returned a non-JSON response") from exc
+
+    async def chat_stream(
+        self,
+        messages,
+        model,
+        tools=None,
+        max_tokens=None,
+        on_text=None,
+        on_tool_calls=None,
+    ):
+        """Stream an OpenAI-compatible chat completion and return the final response dict.
+
+        ``on_text(accumulated_text)`` fires on every content delta; tool-call
+        deltas are accumulated into a normal ``message.tool_calls`` array. If
+        the endpoint ignores ``stream`` and returns plain JSON, that response is
+        returned directly.
+        """
+        body = self._body(messages, model, tools=tools, max_tokens=max_tokens, stream=True)
+        headers = {**self._headers(), "Accept": "text/event-stream"}
+        content_text = ""
+        tool_slots: dict[int, dict] = {}
+        finish_reason = None
+        usage: dict = {}
+        saw_tool_calls = False
+        try:
+            async with self._http().stream(
+                "POST",
+                f"{self.base_url}/chat/completions",
+                headers=headers,
+                json=body,
+            ) as response:
+                if response.status_code >= 400:
+                    await response.aread()
+                    raise ModelCallError(
+                        f"OmniRoute HTTP {response.status_code}: {_extract_error(response)}"
+                    )
+                content_type = (response.headers.get("content-type") or "").lower()
+                if "text/event-stream" not in content_type:
+                    raw = await response.aread()
+                    try:
+                        data = json.loads(raw)
+                    except ValueError as exc:
+                        raise ModelCallError("OmniRoute returned a non-JSON response") from exc
+                    choices = data.get("choices") or []
+                    message = (choices[0].get("message") if choices else None) or {}
+                    has_calls = bool(message.get("tool_calls"))
+                    if has_calls and on_tool_calls:
+                        on_tool_calls()
+                    text = _content_text(message.get("content"))
+                    if text and on_text and not has_calls:
+                        on_text(text)
+                    return data
+                async for raw_line in response.aiter_lines():
+                    line = raw_line.strip()
+                    if not line or not line.startswith("data:"):
+                        continue
+                    payload = line[5:].strip()
+                    if payload == "[DONE]":
+                        break
+                    try:
+                        event = json.loads(payload)
+                    except ValueError:
+                        continue
+                    if not isinstance(event, dict):
+                        continue
+                    if isinstance(event.get("usage"), dict):
+                        usage = event["usage"]
+                    choices = event.get("choices") or []
+                    if not choices and isinstance(event.get("error"), dict):
+                        raise ModelCallError(
+                            "OmniRoute stream error: " + clip(str(event["error"]), 300)
+                        )
+                    for choice in choices:
+                        if not isinstance(choice, dict):
+                            continue
+                        delta = choice.get("delta") or choice.get("message") or {}
+                        if not isinstance(delta, dict):
+                            delta = {}
+                        piece = _content_text(delta.get("content"))
+                        if piece:
+                            content_text += piece
+                            if on_text:
+                                try:
+                                    on_text(content_text)
+                                except Exception:
+                                    pass
+                        for raw_call in delta.get("tool_calls") or []:
+                            if not isinstance(raw_call, dict):
+                                continue
+                            if not saw_tool_calls:
+                                saw_tool_calls = True
+                                if on_tool_calls:
+                                    try:
+                                        on_tool_calls()
+                                    except Exception:
+                                        pass
+                            try:
+                                index = int(raw_call.get("index", 0))
+                            except (TypeError, ValueError):
+                                index = 0
+                            slot = tool_slots.setdefault(
+                                index, {"id": None, "name": "", "arguments": ""}
+                            )
+                            if raw_call.get("id"):
+                                slot["id"] = str(raw_call["id"])
+                            function = raw_call.get("function") or {}
+                            name = function.get("name")
+                            if name:
+                                piece_name = str(name)
+                                if not slot["name"]:
+                                    slot["name"] = piece_name
+                                elif piece_name != slot["name"] and not piece_name.startswith(
+                                    slot["name"]
+                                ):
+                                    slot["name"] += piece_name
+                            arguments = function.get("arguments")
+                            if isinstance(arguments, str):
+                                slot["arguments"] += arguments
+                            elif arguments is not None:
+                                slot["arguments"] += json.dumps(arguments)
+                        if choice.get("finish_reason"):
+                            finish_reason = choice.get("finish_reason")
+        except ModelCallError:
+            raise
+        except httpx.HTTPError as exc:
+            raise ModelCallError(f"OmniRoute request failed: {type(exc).__name__}: {exc}") from exc
+        message = {"role": "assistant", "content": content_text}
+        if tool_slots:
+            message["tool_calls"] = [
+                {
+                    "id": slot["id"] or f"call_{index + 1}",
+                    "type": "function",
+                    "function": {
+                        "name": slot["name"],
+                        "arguments": slot["arguments"] or "{}",
+                    },
+                }
+                for index, slot in sorted(tool_slots.items())
+                if slot["name"]
+            ]
+        if not finish_reason:
+            finish_reason = "tool_calls" if message.get("tool_calls") else "stop"
+        return {
+            "choices": [{"message": message, "finish_reason": finish_reason}],
+            "usage": usage,
+        }
 
 
 def normalize_response(response: dict) -> tuple[str, list[dict], dict]:
@@ -241,6 +433,115 @@ class LocalScreen:
         self.interval = 1 / fps
 
 
+_SENTENCE_END = re.compile(r'[.!?]["\')\]]*\s+|\n+')
+
+
+def _next_sentence_cut(text: str) -> int:
+    match = _SENTENCE_END.search(text)
+    if match:
+        return match.end()
+    if len(text) >= 180:
+        cut = text.rfind(" ", 40, 175)
+        return cut + 1 if cut > 0 else 170
+    return 0
+
+
+class SpeechPipeline:
+    """Synthesize completed sentences while the model is still streaming.
+
+    BUA Dive-style pipelining overlaps TTS generation with model generation so
+    the first sentence is already audio-ready when the reply finishes. Segments
+    live in a temporary folder and are joined into speech-N.wav by ``_say``;
+    speculative segments from a tool-call round are discarded.
+    """
+
+    def __init__(self, session):
+        self.session = session
+        self.folder = Path(tempfile.mkdtemp(prefix=".speech-", dir=str(session.folder)))
+        self.queue: asyncio.Queue = asyncio.Queue()
+        self.segments: list[Path] = []
+        self.info: dict = {}
+        self.error: Exception | None = None
+        self.discarded = False
+        self.buffer = ""
+        self.index = 0
+        self.task = asyncio.create_task(self._run())
+
+    def _enqueue(self, sentence: str) -> None:
+        if not sentence or self.discarded:
+            return
+        path = self.folder / f"part-{self.index:03d}.wav"
+        self.index += 1
+        self.queue.put_nowait((sentence, path))
+
+    def feed(self, delta: str) -> None:
+        if self.discarded or not delta:
+            return
+        self.buffer += delta
+        while True:
+            cut = _next_sentence_cut(self.buffer)
+            if not cut:
+                break
+            sentence = self.buffer[:cut].strip()
+            self.buffer = self.buffer[cut:].strip()
+            self._enqueue(sentence)
+
+    async def _run(self) -> None:
+        while True:
+            item = await self.queue.get()
+            if item is None:
+                return
+            if self.discarded:
+                continue
+            sentence, path = item
+            try:
+                _, info = await asyncio.to_thread(
+                    local_speech.synthesize_with_info, sentence, path
+                )
+            except Exception as exc:
+                self.error = exc
+                return
+            self.segments.append(path)
+            self.info = dict(info or {})
+
+    def discard(self) -> None:
+        if self.discarded:
+            return
+        self.discarded = True
+        self.buffer = ""
+        try:
+            self.queue.put_nowait(None)
+        except Exception:
+            pass
+
+        async def _cleanup():
+            try:
+                await self.task
+            except Exception:
+                pass
+            shutil.rmtree(self.folder, ignore_errors=True)
+
+        asyncio.create_task(_cleanup())
+
+    async def finish(self):
+        if self.discarded:
+            return None
+        tail = self.buffer.strip()
+        self.buffer = ""
+        if tail:
+            self._enqueue(tail)
+        self.queue.put_nowait(None)
+        try:
+            await self.task
+        except Exception as exc:
+            if self.error is None:
+                self.error = exc
+        if self.error is not None or not self.segments:
+            shutil.rmtree(self.folder, ignore_errors=True)
+            return None
+        return {"paths": list(self.segments), "info": dict(self.info), "dir": self.folder}
+
+
 class LocalLive:
     """A full voice/typed session over an OpenAI-compatible chat model."""
 
@@ -283,6 +584,9 @@ class LocalLive:
         self.console.tell(f"Recording {self.folder}", "setup")
         self.events_path = self.folder / "events.jsonl"
         self.control_path = self.folder / "control.jsonl"
+        self.partial_path = self.folder / "partial.txt"
+        self._partial_last_write = 0.0
+        self._partial_written_len = 0
         self._control_offset = 0
         self._control_buffer = b""
         self.closing = False
@@ -515,7 +819,64 @@ class LocalLive:
         parts.append({"type": "image_url", "image_url": {"url": frame}})
         return parts
 
-    async def _chat(self, messages, tools=None):
+    def _write_partial(self, text):
+        """Expose the in-flight model text so the overlay can stream it live."""
+        text = str(text or "").lstrip()
+        if not text:
+            self._clear_partial()
+            return
+        now = time.monotonic()
+        if (
+            len(text) - self._partial_written_len < 8
+            and now - self._partial_last_write < 0.08
+        ):
+            return
+        self._partial_last_write = now
+        self._partial_written_len = len(text)
+        try:
+            temp = self.partial_path.with_suffix(".tmp")
+            temp.write_text(text[-4000:], encoding="utf-8")
+            os.replace(temp, self.partial_path)
+        except OSError:
+            pass
+
+    def _clear_partial(self):
+        self._partial_last_write = 0.0
+        self._partial_written_len = 0
+        try:
+            self.partial_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    async def _chat(self, messages, tools=None, on_text=None, on_tool_calls=None):
+        stream = getattr(self.client, "chat_stream", None)
+        if callable(stream) and on_text is not None:
+            try:
+                return await stream(
+                    messages,
+                    self.model,
+                    tools=tools,
+                    on_text=on_text,
+                    on_tool_calls=on_tool_calls,
+                )
+            except TypeError:
+                # Small test fakes may not accept the streaming keyword arguments.
+                pass
+            except ModelCallError as exc:
+                message = str(exc)
+                if not any(
+                    code in message
+                    for code in (
+                        "HTTP 400",
+                        "HTTP 404",
+                        "HTTP 405",
+                        "HTTP 415",
+                        "HTTP 422",
+                        "HTTP 501",
+                    )
+                ):
+                    raise
+                # The endpoint does not support streaming; fall back to one JSON response.
         try:
             return await self.client.chat(messages, self.model, tools=tools)
         except TypeError:
@@ -529,6 +890,7 @@ class LocalLive:
         name = item.name or f"question-{self.turn}"
         self.log("prompt", name=name, frames=self.screen.count)
         self.log("session.input_transcript.delta", delta=text)
+        self._clear_partial()
         try:
             frame = await self._capture()
         except Exception as exc:
@@ -540,11 +902,55 @@ class LocalLive:
         messages.append({"role": "user", "content": self._user_content(text, frame)})
         tools = self._tool_payload()
         final_text = ""
+        final_pipeline = None
+        round_pipeline = None
+        use_stream = callable(getattr(self.client, "chat_stream", None))
         try:
             for _round in range(MAX_TOOL_ROUNDS):
-                raw = await self._chat(messages, tools=tools)
+                self._clear_partial()
+                round_pipeline = (
+                    SpeechPipeline(self)
+                    if use_stream and self.play_audio and not self.custom_synthesize
+                    else None
+                )
+                stream_text = ""
+                tool_seen = False
+
+                def on_text(accumulated):
+                    nonlocal stream_text, tool_seen
+                    if tool_seen:
+                        return
+                    value = str(accumulated or "")
+                    if len(value) <= len(stream_text):
+                        return
+                    delta = value[len(stream_text) :]
+                    stream_text = value
+                    if round_pipeline is not None:
+                        round_pipeline.feed(delta)
+                    self._write_partial(stream_text)
+
+                def on_tool_calls():
+                    nonlocal tool_seen, round_pipeline
+                    if tool_seen:
+                        return
+                    tool_seen = True
+                    if round_pipeline is not None:
+                        round_pipeline.discard()
+                        round_pipeline = None
+                    self._clear_partial()
+
+                raw = await self._chat(
+                    messages,
+                    tools=tools,
+                    on_text=on_text if use_stream else None,
+                    on_tool_calls=on_tool_calls if use_stream else None,
+                )
                 reply_text, calls, usage = normalize_response(raw)
                 if calls:
+                    if round_pipeline is not None:
+                        round_pipeline.discard()
+                        round_pipeline = None
+                    self._clear_partial()
                     # Log starts before the response so the dashboard keeps the
                     # delegation open while tools run (see fold.py).
                     for call in calls:
@@ -593,6 +999,11 @@ class LocalLive:
                             }
                         )
                     continue
+                if round_pipeline is not None and stream_text.strip() != str(reply_text or "").strip():
+                    # Streaming fell back to JSON without matching deltas.
+                    round_pipeline.discard()
+                    round_pipeline = None
+                self._clear_partial()
                 self.log(
                     "response.completed",
                     usage=usage,
@@ -601,17 +1012,32 @@ class LocalLive:
                     calls=[],
                 )
                 final_text = reply_text
+                final_pipeline = round_pipeline
+                round_pipeline = None
                 break
             if not final_text:
                 final_text = "I stopped after several tool steps without a final answer."
         except asyncio.CancelledError:
+            if round_pipeline is not None:
+                round_pipeline.discard()
+            if final_pipeline is not None:
+                final_pipeline.discard()
+            self._clear_partial()
             raise
         except Exception as exc:
+            if round_pipeline is not None:
+                round_pipeline.discard()
+            if final_pipeline is not None:
+                final_pipeline.discard()
+            self._clear_partial()
             message = f"{type(exc).__name__}: {exc}"
             self.log("model_error", message=clip(message, 600))
             final_text = "Sorry, the model request failed: " + clip(message, 200)
         if final_text:
-            await self._say(final_text, source=item.source)
+            speech = None
+            if final_pipeline is not None:
+                speech = await final_pipeline.finish()
+            await self._say(final_text, source=item.source, speech=speech)
         # Remember a short text history plus the latest frame for "what changed".
         self.history.append({"role": "user", "content": text})
         self.history.append({"role": "assistant", "content": final_text or "Done."})
@@ -636,15 +1062,18 @@ class LocalLive:
             **extra,
         )
 
-    async def _say(self, text, record_reply=True, source="local"):
+    async def _say(self, text, record_reply=True, source="local", speech=None):
         """Synthesize and log one reply; play it on the PC unless it came from remote.
 
         Questions from remote clients (the phone/Mac voice console or the
         ``/overlay`` widget) get the reply WAV served to that client, so the PC
         must not also play it (that was the double audio). The reply event is
         logged as soon as the WAV exists, before any local playback, so remote
-        clients stream/play without waiting for PC speakers.
+        clients stream/play without waiting for PC speakers. When ``speech``
+        contains sentence segments already synthesized while the model was
+        streaming, they are joined instead of synthesizing the full text again.
         """
+        self._clear_partial()
         text = str(text or "").strip()
         if not text:
             return
@@ -662,13 +1091,23 @@ class LocalLive:
             mic = getattr(self, "mic", None)
             if mic is not None:
                 mic.muted = True
+            speech_dir = speech.get("dir") if isinstance(speech, dict) else None
             try:
-                if self.custom_synthesize:
-                    await asyncio.to_thread(self.synthesize_fn, text, audio_file)
-                else:
-                    _, info = await asyncio.to_thread(
-                        local_speech.synthesize_with_info, text, audio_file
-                    )
+                used_pipeline = False
+                if speech and speech.get("paths"):
+                    try:
+                        local_speech.concat_wavs(speech["paths"], audio_file)
+                        info = dict(speech.get("info") or {})
+                        used_pipeline = True
+                    except Exception:
+                        used_pipeline = False
+                if not used_pipeline:
+                    if self.custom_synthesize:
+                        await asyncio.to_thread(self.synthesize_fn, text, audio_file)
+                    else:
+                        _, info = await asyncio.to_thread(
+                            local_speech.synthesize_with_info, text, audio_file
+                        )
                 self.tts_info = info
                 if info.get("fallback_from"):
                     self.console.tell(
@@ -694,6 +1133,8 @@ class LocalLive:
                         "audio",
                     )
             finally:
+                if speech_dir:
+                    shutil.rmtree(speech_dir, ignore_errors=True)
                 if mic is not None:
                     mic.muted = False
         if record_reply and not logged:
@@ -873,7 +1314,11 @@ class LocalLive:
                     item.future.cancel()
 
     def _warmup_tts(self):
-        """Load the speech engine in the background so the first reply is fast."""
+        """Load speech models in the background so the first reply is fast."""
+        try:
+            local_speech.warm_transcriber()
+        except Exception:
+            pass
         try:
             info = local_speech.warmup()
             detail = ", ".join(
@@ -953,7 +1398,14 @@ class LocalLive:
             self._finish_questions(error=RuntimeError("Session ended"))
             if left := await self.agents.close():
                 self.console.tell(left)
+            closer = getattr(self.client, "aclose", None)
+            if closer is not None:
+                try:
+                    await closer()
+                except Exception:
+                    pass
             if not self.custom_synthesize:
                 await asyncio.to_thread(local_speech.shutdown)
+            self._clear_partial()
             self.log("stopped", frames=self.screen.count, samples=self.samples)
             self.console.close()

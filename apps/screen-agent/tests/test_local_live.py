@@ -112,6 +112,37 @@ class FakeClient:
         return reply
 
 
+class FakeStreamClient:
+    """Fake provider that streams content chunks and returns a normal response."""
+
+    def __init__(self, chunks, tool_calls=None, hook=None):
+        self.chunks = list(chunks)
+        self.tool_calls = tool_calls or []
+        self.hook = hook
+        self.calls = []
+
+    async def chat_stream(
+        self, messages, model, tools=None, on_text=None, on_tool_calls=None, max_tokens=None
+    ):
+        self.calls.append({"messages": messages, "model": model, "tools": tools})
+        if self.tool_calls and on_tool_calls:
+            on_tool_calls()
+        acc = ""
+        for chunk in self.chunks:
+            acc += chunk
+            if on_text:
+                on_text(acc)
+            if self.hook:
+                self.hook(acc)
+        message = {"role": "assistant", "content": acc}
+        if self.tool_calls:
+            message["tool_calls"] = list(self.tool_calls)
+        return {
+            "choices": [{"message": message}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+        }
+
+
 def write_settings(path, **changes):
     values = {**agent_settings.DEFAULTS, **changes}
     path.write_text(json.dumps(values), encoding="utf-8")
@@ -400,6 +431,123 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
         )
         with self.assertRaisesRegex(ModelCallError, "OmniRoute request failed"):
             await client.chat([{"role": "user", "content": "hi"}], "m")
+
+    async def test_chat_stream_accumulates_content_and_tool_call_deltas(self):
+        import json as _json
+
+        seen = {}
+        chunks = [
+            {"choices": [{"delta": {"role": "assistant", "content": "Hel"}}]},
+            {"choices": [{"delta": {"content": "lo"}}]},
+            {
+                "choices": [
+                    {
+                        "delta": {
+                            "tool_calls": [
+                                {
+                                    "index": 0,
+                                    "id": "call_1",
+                                    "type": "function",
+                                    "function": {"name": "save_note", "arguments": '{"text":'},
+                                }
+                            ]
+                        }
+                    }
+                ]
+            },
+            {
+                "choices": [
+                    {
+                        "delta": {
+                            "tool_calls": [
+                                {"index": 0, "function": {"arguments": '"hi"}'}}
+                            ]
+                        },
+                        "finish_reason": "tool_calls",
+                    }
+                ]
+            },
+            {"choices": [], "usage": {"prompt_tokens": 12, "completion_tokens": 4}},
+            {"choices": []},
+        ]
+
+        def handler(request):
+            body = _json.loads(request.content)
+            seen["body"] = body
+            lines = ["data: " + _json.dumps(chunk) + "\n\n" for chunk in chunks]
+            lines.append("data: [DONE]\n\n")
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                content="".join(lines).encode("utf-8"),
+            )
+
+        client = OmniRouteClient(
+            base_url="http://127.0.0.1:9/v1",
+            api_key="secret",
+            transport=httpx.MockTransport(handler),
+        )
+        texts, tools = [], []
+        try:
+            result = await client.chat_stream(
+                [{"role": "user", "content": "hi"}],
+                "auto/best-free",
+                tools=[{"type": "function", "function": {"name": "save_note"}}],
+                on_text=texts.append,
+                on_tool_calls=lambda: tools.append(True),
+            )
+        finally:
+            await client.aclose()
+        self.assertTrue(seen["body"]["stream"])
+        self.assertEqual(texts, ["Hel", "Hello"])
+        self.assertEqual(tools, [True])
+        message = result["choices"][0]["message"]
+        self.assertEqual(message["content"], "Hello")
+        self.assertEqual(message["tool_calls"][0]["id"], "call_1")
+        self.assertEqual(message["tool_calls"][0]["function"]["name"], "save_note")
+        self.assertEqual(message["tool_calls"][0]["function"]["arguments"], '{"text":"hi"}')
+        self.assertEqual(result["usage"]["prompt_tokens"], 12)
+        self.assertEqual(result["choices"][0]["finish_reason"], "tool_calls")
+
+    async def test_chat_stream_http_error_carries_status_and_message(self):
+        def handler(request):
+            return httpx.Response(400, json={"error": {"message": "streaming unsupported"}})
+
+        client = OmniRouteClient(
+            base_url="http://127.0.0.1:9/v1",
+            api_key="secret",
+            transport=httpx.MockTransport(handler),
+        )
+        try:
+            with self.assertRaisesRegex(ModelCallError, "HTTP 400.*streaming unsupported"):
+                await client.chat_stream(
+                    [{"role": "user", "content": "hi"}], "m", on_text=lambda text: None
+                )
+        finally:
+            await client.aclose()
+
+    async def test_chat_stream_falls_back_when_endpoint_returns_plain_json(self):
+        def handler(request):
+            body = json.loads(request.content)
+            self.assertTrue(body["stream"])
+            return httpx.Response(200, json=text_reply("Plain answer."))
+
+        client = OmniRouteClient(
+            base_url="http://127.0.0.1:9/v1",
+            api_key="secret",
+            transport=httpx.MockTransport(handler),
+        )
+        texts = []
+        try:
+            result = await client.chat_stream(
+                [{"role": "user", "content": "hi"}],
+                "m",
+                on_text=texts.append,
+            )
+        finally:
+            await client.aclose()
+        self.assertEqual(result["choices"][0]["message"]["content"], "Plain answer.")
+        self.assertEqual(texts, ["Plain answer."])
 
 
 class LocalLiveTests(unittest.IsolatedAsyncioTestCase):
@@ -830,6 +978,60 @@ class LocalLiveTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(reply["audio_file"])
         self.assertEqual(reply["audio_samples"], 0)
         self.assertEqual(self.played, [])
+
+    async def test_streaming_pipeline_synthesizes_sentences_and_joins_audio(self):
+        client = FakeStreamClient(["First sentence. ", "Second sentence."])
+        played = []
+        session = LocalLive(
+            lambda: frame_bytes(),
+            None,
+            "pi",
+            {"target": "display", "voice": True, "minutes": 5},
+            0,
+            2,
+            settings_path=self.settings_path,
+            client=client,
+            play=played.append,
+            runs_dir=self.runs,
+        )
+        synth_calls = []
+        observed = {}
+        client.hook = lambda acc: observed.setdefault(
+            "partial", session.partial_path.read_text(encoding="utf-8")
+            if session.partial_path.exists()
+            else ""
+        )
+
+        def fake_synthesize(text, output, **kwargs):
+            synth_calls.append(text)
+            local_speech.write_wav(Path(output), b"\x00\x00" * 16000)
+            return Path(output), {"engine": "chatterbox", "voice": "nova"}
+
+        async def action(live):
+            await live.ask_local("Hi.")
+
+        with patch.object(local_speech, "synthesize_with_info", side_effect=fake_synthesize), \
+             patch.object(local_speech, "warmup", return_value={}), \
+             patch.object(local_speech, "warm_transcriber", return_value=True), \
+             patch.object(local_speech, "shutdown", return_value=None):
+            await session.run(action)
+        # One first sentence streamed while the model kept going; partial.txt was
+        # visible mid-stream and removed before the reply was logged.
+        self.assertIn("First sentence.", observed.get("partial", ""))
+        self.assertFalse(session.partial_path.exists())
+        # Pipeline synthesized each sentence separately (overlapping generation)
+        # and _say joined them into the normal speech-1.wav instead of resynthesis.
+        self.assertEqual(synth_calls, ["First sentence.", "Second sentence."])
+        audio = session.folder / "speech-1.wav"
+        self.assertTrue(audio.is_file())
+        self.assertAlmostEqual(local_speech.wav_seconds(audio), 2.0, places=2)
+        self.assertEqual(played, [audio])
+        events = self.events(session)
+        reply = next(e for e in events if e["event"] == "reply")
+        self.assertEqual(reply["text"], "First sentence. Second sentence.")
+        self.assertEqual(reply["audio_file"], "speech-1.wav")
+        self.assertEqual(reply["tts_engine"], "chatterbox")
+        self.assertEqual(reply["audio_samples"], int(2.0 * RATE))
 
     async def test_dashboard_quick_button_alias_expands_to_a_prompt(self):
         client = FakeClient([text_reply("Explained.")])
