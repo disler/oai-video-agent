@@ -141,18 +141,23 @@ class SpeechTests(unittest.IsolatedAsyncioTestCase):
             self.console.speak(seconds, who, delta)
 
     async def test_two_speakers_never_share_a_line(self):
-        self.say(1.0, "you", " How are", " we")
-        self.say(1.2, "gpt-live", "About", " 44 seconds in")
-        self.say(1.3, "you", " doing")
-        self.say(1.4, "gpt-live", ", and no agents running.")
-        await asyncio.sleep(0.1)
-        self.assertEqual(
-            self.lines(),
-            [
-                "  0:01.0  you       How are we doing",
-                "  0:01.2  gpt-live  About 44 seconds in, and no agents running.",
-            ],
-        )
+        # Windows' coarse monotonic clock can give both speakers the same timer
+        # deadline, so their two lines may finish in either order.
+        quiet, wait = (0.2, 0.45) if os.name == "nt" else (0.05, 0.1)
+        with patch("console.QUIET", quiet):
+            self.say(1.0, "you", " How are", " we")
+            self.say(1.2, "gpt-live", "About", " 44 seconds in")
+            self.say(1.3, "you", " doing")
+            self.say(1.4, "gpt-live", ", and no agents running.")
+            await asyncio.sleep(wait)
+        expected = [
+            "  0:01.0  you       How are we doing",
+            "  0:01.2  gpt-live  About 44 seconds in, and no agents running.",
+        ]
+        if os.name == "nt":
+            self.assertEqual(sorted(self.lines()), sorted(expected))
+        else:
+            self.assertEqual(self.lines(), expected)
 
     async def test_a_sentence_prints_when_the_next_one_starts(self):
         self.say(2.0, "gpt-live", "Scout is running the tests now", ".", " It")
@@ -187,13 +192,18 @@ class SpeechTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_an_event_cuts_in_when_a_sentence_runs_too_long(self):
-        with patch("console.HOLD", 0.02):
+        # Wider margins on Windows keep a coarse timer tick from turning a wait
+        # meant to be shorter than QUIET into an early end-of-sentence.
+        hold, quiet, pause, settle = (
+            (0.05, 0.5, 0.13, 0.65) if os.name == "nt" else (0.02, 0.05, 0.03, 0.1)
+        )
+        with patch("console.HOLD", hold), patch("console.QUIET", quiet):
             self.say(1.0, "you", " Start an agent named Scout and")
             self.console.event({"t": 2.0, "event": "session.paused"})
-            await asyncio.sleep(0.03)
+            await asyncio.sleep(pause)
             self.say(3.0, "you", " have it")
             self.say(3.1, "you", " run the tests.")
-            await asyncio.sleep(0.1)
+            await asyncio.sleep(settle)
         self.assertEqual(
             self.lines(),
             [

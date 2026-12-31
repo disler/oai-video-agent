@@ -3,213 +3,642 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>GPT-Live dashboard</title>
+<title>GPT-Live · Screen Agent</title>
 <!-- The icon is icon.svg in base64, embedded so the page needs nothing else. A test checks the two match. -->
-<link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCIgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0Ij4KICA8dGl0bGU+R1BULUxpdmUgZGFzaGJvYXJkPC90aXRsZT4KICA8IS0tIEEgbGl2ZSBvcmIgd2F0Y2hlZCBieSB0aGUgdGhyZWUgdGhpbmdzIHRoZSBkYXNoYm9hcmQgdHJhY2tzIGFyb3VuZCBpdDoKICAgICAgIHRoZSBwZXJzb24gKGJsdWUpLCB0aGUgYmFja2VuZCBtb2RlbCAoZ3JlZW4pIGFuZCB0aGUgdG9vbHMgKGFtYmVyKS4gLS0+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9Imljb24tdGlsZSIgeDE9IjAiIHkxPSIwIiB4Mj0iMCIgeTI9IjEiPgogICAgICA8c3RvcCBvZmZzZXQ9IjAiIHN0b3AtY29sb3I9IiMyYTJhMzAiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjMTIxMjE1Ii8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogICAgPHJhZGlhbEdyYWRpZW50IGlkPSJpY29uLW9yYiIgY3g9IjAuMzgiIGN5PSIwLjM0IiByPSIwLjc1Ij4KICAgICAgPHN0b3Agb2Zmc2V0PSIwIiBzdG9wLWNvbG9yPSIjZmZiMDhhIi8+CiAgICAgIDxzdG9wIG9mZnNldD0iMC41NSIgc3RvcC1jb2xvcj0iI2YwNzAzYyIvPgogICAgICA8c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiNjNzQ2MWEiLz4KICAgIDwvcmFkaWFsR3JhZGllbnQ+CiAgPC9kZWZzPgogIDxyZWN0IHdpZHRoPSI2NCIgaGVpZ2h0PSI2NCIgcng9IjE1IiBmaWxsPSJ1cmwoI2ljb24tdGlsZSkiLz4KICA8cmVjdCB4PSIxIiB5PSIxIiB3aWR0aD0iNjIiIGhlaWdodD0iNjIiIHJ4PSIxNCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmZmZmZmIiBzdHJva2Utb3BhY2l0eT0iMC4xNiIgc3Ryb2tlLXdpZHRoPSIyIi8+CiAgPGcgZmlsbD0ibm9uZSIgc3Ryb2tlLXdpZHRoPSI2IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHRyYW5zZm9ybT0icm90YXRlKC05MCAzMiAzMikiPgogICAgPGNpcmNsZSBjeD0iMzIiIGN5PSIzMiIgcj0iMjAiIHN0cm9rZT0iIzM5ODdlNSIgc3Ryb2tlLWRhc2hhcnJheT0iMjkuOSA5NS44Ii8+CiAgICA8Y2lyY2xlIGN4PSIzMiIgY3k9IjMyIiByPSIyMCIgc3Ryb2tlPSIjMTk5ZTcwIiBzdHJva2UtZGFzaGFycmF5PSIyOS45IDk1LjgiIHN0cm9rZS1kYXNob2Zmc2V0PSItNDEuOSIvPgogICAgPGNpcmNsZSBjeD0iMzIiIGN5PSIzMiIgcj0iMjAiIHN0cm9rZT0iI2M5ODUwMCIgc3Ryb2tlLWRhc2hhcnJheT0iMjkuOSA5NS44IiBzdHJva2UtZGFzaG9mZnNldD0iLTgzLjgiLz4KICA8L2c+CiAgPGNpcmNsZSBjeD0iMzIiIGN5PSIzMiIgcj0iMTAuNSIgZmlsbD0idXJsKCNpY29uLW9yYikiLz4KPC9zdmc+Cg==">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCIgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0Ij4KICA8dGl0bGU+R1BULUxpdmUgU2NyZWVuIEFnZW50PC90aXRsZT4KICA8IS0tIEEgd2FybSBsaXN0ZW5pbmcgb3JiIHdpdGggYSB2b2ljZSB3YXZlZm9ybSBpbnNpZGUsIG9uIGEgZGFyayBnbGFzcyB0aWxlLiAtLT4KICA8ZGVmcz4KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0idGlsZSIgeDE9IjAiIHkxPSIwIiB4Mj0iMCIgeTI9IjEiPgogICAgICA8c3RvcCBvZmZzZXQ9IjAiIHN0b3AtY29sb3I9IiMyYjJkMzYiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIwLjU1IiBzdG9wLWNvbG9yPSIjMTcxOTFmIi8+CiAgICAgIDxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iIzBjMGQxMSIvPgogICAgPC9saW5lYXJHcmFkaWVudD4KICAgIDxyYWRpYWxHcmFkaWVudCBpZD0ib3JiIiBjeD0iMC4zNiIgY3k9IjAuMyIgcj0iMC44Ij4KICAgICAgPHN0b3Agb2Zmc2V0PSIwIiBzdG9wLWNvbG9yPSIjZmZkN2I4Ii8+CiAgICAgIDxzdG9wIG9mZnNldD0iMC4zOCIgc3RvcC1jb2xvcj0iI2ZmOTE1OSIvPgogICAgICA8c3RvcCBvZmZzZXQ9IjAuNzgiIHN0b3AtY29sb3I9IiNmZjYyMzQiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjZDgzZjFhIi8+CiAgICA8L3JhZGlhbEdyYWRpZW50PgogICAgPHJhZGlhbEdyYWRpZW50IGlkPSJnbG93IiBjeD0iMC41IiBjeT0iMC41IiByPSIwLjUiPgogICAgICA8c3RvcCBvZmZzZXQ9IjAuNTUiIHN0b3AtY29sb3I9IiNmZjdhNDUiIHN0b3Atb3BhY2l0eT0iMC4zOCIvPgogICAgICA8c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiNmZjdhNDUiIHN0b3Atb3BhY2l0eT0iMCIvPgogICAgPC9yYWRpYWxHcmFkaWVudD4KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0icmltIiB4MT0iMCIgeTE9IjAiIHgyPSIxIiB5Mj0iMSI+CiAgICAgIDxzdG9wIG9mZnNldD0iMCIgc3RvcC1jb2xvcj0iI2ZmZmZmZiIgc3RvcC1vcGFjaXR5PSIwLjI4Ii8+CiAgICAgIDxzdG9wIG9mZnNldD0iMC40NSIgc3RvcC1jb2xvcj0iI2ZmZmZmZiIgc3RvcC1vcGFjaXR5PSIwLjA0Ii8+CiAgICAgIDxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iI2ZmZmZmZiIgc3RvcC1vcGFjaXR5PSIwLjEiLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgPC9kZWZzPgogIDxyZWN0IHdpZHRoPSI2NCIgaGVpZ2h0PSI2NCIgcng9IjE2IiBmaWxsPSJ1cmwoI3RpbGUpIi8+CiAgPHJlY3QgeD0iMSIgeT0iMSIgd2lkdGg9IjYyIiBoZWlnaHQ9IjYyIiByeD0iMTUiIGZpbGw9Im5vbmUiIHN0cm9rZT0idXJsKCNyaW0pIiBzdHJva2Utd2lkdGg9IjIiLz4KICA8Y2lyY2xlIGN4PSIzMiIgY3k9IjMyIiByPSIyNiIgZmlsbD0idXJsKCNnbG93KSIvPgogIDxjaXJjbGUgY3g9IjMyIiBjeT0iMzIiIHI9IjIxLjUiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2ZmZmZmZiIgc3Ryb2tlLW9wYWNpdHk9IjAuMTQiIHN0cm9rZS13aWR0aD0iMiIvPgogIDxjaXJjbGUgY3g9IjMyIiBjeT0iMzIiIHI9IjIxLjUiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2ZmOGI1YyIgc3Ryb2tlLW9wYWNpdHk9IjAuNSIgc3Ryb2tlLXdpZHRoPSIyIiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1kYXNoYXJyYXk9IjE3IDExOCIgc3Ryb2tlLWRhc2hvZmZzZXQ9Ii0yNCIvPgogIDxjaXJjbGUgY3g9IjMyIiBjeT0iMzIiIHI9IjE0LjUiIGZpbGw9InVybCgjb3JiKSIvPgogIDxlbGxpcHNlIGN4PSIyNi44IiBjeT0iMjQuNiIgcng9IjYuNCIgcnk9IjMuMiIgZmlsbD0iI2ZmZmZmZiIgZmlsbC1vcGFjaXR5PSIwLjMiIHRyYW5zZm9ybT0icm90YXRlKC0yOCAyNi44IDI0LjYpIi8+CiAgPGcgZmlsbD0iI2ZmZmZmZiI+CiAgICA8cmVjdCB4PSIyNS4xIiB5PSIyOC40IiB3aWR0aD0iMy4yIiBoZWlnaHQ9IjcuMiIgcng9IjEuNiIvPgogICAgPHJlY3QgeD0iMzAuNCIgeT0iMjQuNiIgd2lkdGg9IjMuMiIgaGVpZ2h0PSIxNC44IiByeD0iMS42Ii8+CiAgICA8cmVjdCB4PSIzNS43IiB5PSIyNy4yIiB3aWR0aD0iMy4yIiBoZWlnaHQ9IjkuNiIgcng9IjEuNiIvPgogIDwvZz4KPC9zdmc+Cg==">
 <style>
 :root {
   color-scheme: dark;
-  --page: #07080a; --surface: #171a20; --raised: #252830; --code: #050608;
-  --ink: #f3f2ef; --ink2: #cccbc3; --muted: #9c9b95;
-  --grid: #2a2d34; --axis: #3d4048; --border: rgba(255,255,255,.09);
+  --page: #08090c;
+  --page-2: #0c0e12;
+  --surface: #14161c;
+  --raised: #1c2029;
+  --raised-2: #262b36;
+  --code: #0a0b0f;
+  --ink: #f6f5f3;
+  --ink2: #cbc9c4;
+  --muted: #8f8e8a;
+  --faint: #686866;
+  --grid: #262a33;
+  --axis: #3a3f4b;
+  --border: rgba(255,255,255,.08);
+  --border-strong: rgba(255,255,255,.14);
+  --accent: #ff6b3d;
+  --accent-2: #ff9d6b;
+  --accent-ink: #1c0c06;
+  --accent-soft: rgba(255,107,61,.14);
   /* One colour per actor, the same everywhere on the page. */
-  --person: #3987e5; --model: #d95926; --backend: #199e70; --tool: #c98500;
-  --good: #0ca30c; --warning: #fab219; --serious: #ec835a; --critical: #d03b3b;
-  --mono: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  --person: #60a5fa;
+  --model: #ff7a4d;
+  --backend: #34d399;
+  --tool: #fbbf24;
+  --good: #34d399;
+  --warning: #fbbf24;
+  --serious: #fb923c;
+  --critical: #f87171;
+  --mono: "Cascadia Code", ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  --sans: "Segoe UI Variable Text", "Segoe UI", Inter, system-ui, -apple-system, sans-serif;
+  --radius: 16px;
+  --shadow: 0 18px 44px rgba(0,0,0,.38), inset 0 1px 0 rgba(255,255,255,.055);
   /* Every section sits on the same dark gradient, lit from its top left corner. */
-  --panel: linear-gradient(156deg, #22262f 0%, #181b21 44%, #0f1115 100%);
+  --panel: linear-gradient(158deg, #1c1f27 0%, #15171d 46%, #101217 100%);
 }
 * { box-sizing: border-box; }
-html, body { height: 100%; margin: 0; }
-/* No text on the page is smaller than 16px. */
+html { scroll-behavior: smooth; }
+html, body { margin: 0; }
 body {
+  min-height: 100vh;
   background:
-    radial-gradient(1100px 520px at 10% -10%, rgba(57,135,229,.11), transparent 62%),
-    radial-gradient(900px 480px at 98% -8%, rgba(217,89,38,.08), transparent 60%),
+    radial-gradient(900px 520px at 6% -8%, rgba(255,107,61,.11), transparent 62%),
+    radial-gradient(900px 480px at 98% -6%, rgba(96,165,250,.08), transparent 60%),
+    radial-gradient(700px 420px at 55% 110%, rgba(167,139,250,.05), transparent 65%),
     var(--page);
   color: var(--ink);
-  font: 16px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
-  display: grid; grid-template-rows: auto auto minmax(0, 1fr); gap: 10px;
-  padding: 10px; height: 100vh; overflow: hidden;
+  font: 16px/1.5 var(--sans);
+  -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
 }
+[hidden] { display: none !important; }
+::selection { background: rgba(255,107,61,.35); color: #fff; }
+a { color: inherit; }
+button, input, select, textarea { font: inherit; }
+button { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--accent-2); outline-offset: 2px; }
+
+/* ---- app shell ---- */
+.app { display: grid; grid-template-columns: 232px minmax(0, 1fr); min-height: 100vh; }
+.sidebar {
+  position: sticky; top: 0; height: 100vh; z-index: 30;
+  display: flex; flex-direction: column; gap: 18px;
+  padding: 20px 12px 14px;
+  background: linear-gradient(180deg, rgba(15,17,22,.98) 0%, rgba(9,10,14,.99) 100%);
+  border-right: 1px solid var(--border);
+}
+.brand { display: flex; align-items: center; gap: 11px; padding: 2px 8px 4px; }
+.brand img { width: 38px; height: 38px; border-radius: 11px; box-shadow: 0 8px 20px rgba(255,96,50,.22); flex: none; }
+.brand strong { display: block; font-size: 20px; line-height: 1.15; font-weight: 700; letter-spacing: -.02em; }
+.brand span { display: block; margin-top: 2px; font-size: .6875rem; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); }
+.nav { display: flex; flex-direction: column; gap: 2px; min-height: 0; overflow-y: auto; scrollbar-width: none; }
+.nav::-webkit-scrollbar { display: none; }
+.nav-label { margin: 14px 10px 4px; font-size: .625rem; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: var(--faint); }
+.nav-label:first-child { margin-top: 0; }
+.nav a {
+  display: flex; align-items: center; gap: 10px;
+  padding: 7px 10px; border-radius: 9px;
+  color: var(--muted); text-decoration: none;
+  font-size: .875rem; font-weight: 550; line-height: 1.3;
+  border: 1px solid transparent;
+  transition: background .15s ease, color .15s ease, border-color .15s ease;
+}
+.nav a svg { width: 16px; height: 16px; flex: none; opacity: .72; stroke: currentColor; fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.nav a:hover { background: rgba(255,255,255,.045); color: var(--ink); }
+.nav a.active { background: linear-gradient(90deg, rgba(255,107,61,.16), rgba(255,107,61,.04)); color: var(--ink); border-color: rgba(255,107,61,.24); }
+.nav a.active svg { opacity: 1; color: var(--accent-2); }
+.side-foot { margin-top: auto; padding: 10px 10px 2px; border-top: 1px solid var(--border); }
+.side-status { display: flex; align-items: center; gap: 8px; font-size: .8125rem; color: var(--ink2); }
+.side-hint { margin-top: 4px; font-size: .6875rem; line-height: 1.45; color: var(--faint); }
+.side-link { display: flex; align-items: center; gap: 7px; margin-top: 9px; padding: 7px 9px; border-radius: 9px; border: 1px solid var(--border); background: rgba(255,255,255,.03); color: var(--ink2); text-decoration: none; font-size: .8125rem; font-weight: 600; }
+.side-link:hover { color: var(--ink); border-color: rgba(255,107,61,.4); background: rgba(255,107,61,.08); }
+.workspace { min-width: 0; width: 100%; max-width: 1720px; margin: 0 auto; padding: 18px 22px 44px; display: flex; flex-direction: column; gap: 14px; }
+
+/* ---- panels and headings ---- */
 .panel {
-  background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
-  box-shadow: inset 0 1px 0 rgba(255,255,255,.07), 0 10px 26px rgba(0,0,0,.36);
-  padding: 12px 14px 13px; min-height: 0; min-width: 0; overflow: hidden;
-  display: flex; flex-direction: column;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 15px 18px 17px;
+  min-width: 0;
+  position: relative;
 }
 .panel > h2 {
-  margin: 0 0 10px; font-size: 20px; line-height: 1.25; font-weight: 650; letter-spacing: -.01em; color: var(--ink);
+  margin: 0 0 12px; font-size: 20px; line-height: 1.3; font-weight: 650; letter-spacing: -.01em; color: var(--ink);
   display: flex; align-items: center; gap: 10px; flex: none;
 }
-.panel > h2 span { font-size: 16px; font-weight: 400; letter-spacing: 0; color: var(--muted); margin-left: auto; text-align: right; }
-/* click a section's title to collapse or expand it */
+.panel > h2 span { font-size: 16px; font-weight: 450; letter-spacing: 0; color: var(--muted); margin-left: auto; text-align: right; }
 section.panel > h2 { cursor: pointer; user-select: none; -webkit-user-select: none; }
-/* the collapse icon: a chevron in a tile. It points down when open and right when collapsed */
 section.panel > h2::before {
-  content: ""; flex: none; width: 26px; height: 26px; border-radius: 8px;
-  background: rgba(255,255,255,.08) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23f3f2ef' stroke-width='2.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9.5l6 6 6-6'/%3E%3C/svg%3E") center / 16px 16px no-repeat;
-  box-shadow: inset 0 0 0 1px rgba(255,255,255,.10);
+  content: ""; flex: none; width: 24px; height: 24px; border-radius: 8px;
+  background: rgba(255,255,255,.07) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23f3f2ef' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9.5l6 6 6-6'/%3E%3C/svg%3E") center / 14px 14px no-repeat;
+  box-shadow: inset 0 0 0 1px rgba(255,255,255,.09);
   transition: transform .16s ease, background-color .16s ease;
 }
-section.panel > h2:hover::before, section.panel > h2:focus-visible::before { background-color: rgba(255,255,255,.18); }
+section.panel > h2:hover::before, section.panel > h2:focus-visible::before { background-color: rgba(255,255,255,.16); }
 section.panel > h2:focus-visible { outline: none; }
 section.panel.collapsed { flex: none; }
 section.panel.collapsed.grow { min-height: 0; }
 section.panel.collapsed > h2 { margin-bottom: 0; }
 section.panel.collapsed > h2::before { transform: rotate(-90deg); }
 section.panel.collapsed > :not(h2) { display: none; }
-.fill { flex: 1 1 0; min-height: 0; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--axis) transparent; }
+.fill { flex: 1 1 0; min-height: 0; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--raised-2) transparent; }
+.fill::-webkit-scrollbar, #defs::-webkit-scrollbar, #stream::-webkit-scrollbar, #times::-webkit-scrollbar { width: 9px; height: 9px; }
+.fill::-webkit-scrollbar-thumb, #defs::-webkit-scrollbar-thumb, #stream::-webkit-scrollbar-thumb, #times::-webkit-scrollbar-thumb { background: var(--raised-2); border-radius: 999px; border: 2px solid transparent; background-clip: content-box; }
 .num { font-variant-numeric: tabular-nums; }
 .dim { color: var(--muted); }
 .mono { font-family: var(--mono); font-size: 16px; }
+.status.msg { font-size: .8125rem; color: var(--muted); overflow-wrap: anywhere; }
+.status.msg.fine { color: var(--good); }
+.status.msg.bad { color: var(--critical); }
+.status.msg:empty { display: none; }
+.eyebrow { font-size: .6875rem; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); }
 
-/* header */
-header { display: flex; align-items: center; gap: 16px; padding: 9px 16px; white-space: nowrap; }
-header > * { flex: none; }
-header.panel { flex-direction: row; padding: 9px 16px; }
-.brand { font-weight: 650; font-size: 20px; letter-spacing: -.01em; }
-.logo { display: block; width: 30px; height: 30px; margin-right: -4px; }
+/* ---- top bar ---- */
+.topbar {
+  position: sticky; top: 14px; z-index: 25;
+  display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+  padding: 11px 16px;
+  background: rgba(17,19,25,.9);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+}
+.topbar > * { flex: none; }
+.topbar > .spacer { flex: 1 1 0; }
+.status-cluster { display: flex; align-items: center; gap: 13px; min-width: 0; flex: 0 1 auto; }
+.orb {
+  position: relative; width: 42px; height: 42px; border-radius: 50%; flex: none;
+  background: radial-gradient(circle at 34% 30%, #ffd7b8 0%, #ff9159 34%, #ff5d31 72%, #cf3d17 100%);
+  box-shadow: 0 0 0 4px rgba(255,107,61,.12), 0 0 26px rgba(255,107,61,.38), inset 0 1px 2px rgba(255,255,255,.5);
+}
+.orb::after { content: ""; position: absolute; inset: -5px; border-radius: 50%; border: 1.5px solid rgba(255,107,61,.42); opacity: 0; }
+#topbar[data-state="live"] .orb::after, #topbar[data-state="standby"] .orb::after { animation: orb-pulse 2.2s ease-out infinite; opacity: 1; }
+#topbar[data-state="live"] .orb { background: radial-gradient(circle at 34% 30%, #d9fbe9 0%, #6fe3aa 32%, #22b573 72%, #0e7a4a 100%); box-shadow: 0 0 0 4px rgba(52,211,153,.13), 0 0 28px rgba(52,211,153,.38), inset 0 1px 2px rgba(255,255,255,.5); }
+#topbar[data-state="live"] .orb::after { border-color: rgba(52,211,153,.45); }
+#topbar[data-state="stalled"] .orb, #topbar[data-state="failed"] .orb { background: radial-gradient(circle at 34% 30%, #ffe0d8 0%, #ff8a7a 34%, #ef4444 75%, #991b1b 100%); box-shadow: 0 0 0 4px rgba(248,113,113,.13), 0 0 26px rgba(248,113,113,.35), inset 0 1px 2px rgba(255,255,255,.45); }
+#topbar[data-state="closed"] .orb, #topbar[data-state="idle"] .orb, #topbar[data-state="connecting"] .orb { background: radial-gradient(circle at 34% 30%, #6e7380 0%, #4b5160 38%, #2c313d 78%, #1b1f29 100%); box-shadow: 0 0 0 4px rgba(255,255,255,.05), inset 0 1px 2px rgba(255,255,255,.24); }
+@keyframes orb-pulse { 0% { transform: scale(.92); opacity: .85; } 100% { transform: scale(1.35); opacity: 0; } }
+.status-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.status-line { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .pill {
-  display: inline-flex; align-items: center; gap: 7px; padding: 2px 12px 2px 9px;
+  display: inline-flex; align-items: center; gap: 7px; height: 26px; padding: 0 11px;
   border: 1px solid var(--border); border-radius: 999px; background: rgba(255,255,255,.04);
-  font-weight: 600; font-size: 16px;
+  font-size: 16px; font-weight: 600; line-height: 1;
 }
-.pill i { font-style: normal; }
-.pill.live i { color: var(--good); } .pill.connecting i, .pill.stalled i { color: var(--warning); }
-.pill.failed i { color: var(--critical); } .pill.closed i { color: var(--muted); } .pill.standby i { color: var(--person); }
-.billing { display: flex; align-items: center; margin: 4px 0 10px; font-weight: 600; }
-.billing .dot { flex: none; }
-.billing.standby { color: var(--person); } .billing.none { color: var(--muted); font-weight: 400; }
-#clock { font-size: 28px; line-height: 1.1; font-weight: 650; letter-spacing: -.01em; min-width: 78px; }
-.lamps { display: flex; gap: 16px; align-items: center; }
-.lamp { display: inline-flex; align-items: center; gap: 7px; color: var(--muted); }
-.lamp i { width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--axis); }
-.lamp.on { color: var(--ink); font-weight: 600; }
-.lamp.on i { background: var(--c); border-color: var(--c); box-shadow: 0 0 10px var(--c); }
-/* what is happening now. It gives way first when the header is short of room */
-#doing { color: var(--ink2); flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-header > .spacer { flex: 1 1 0; }
-.badge { padding: 2px 10px; border-radius: 7px; background: var(--raised); color: var(--ink2); font-size: 16px; }
-select {
-  background: var(--raised); color: var(--ink2); border: 1px solid var(--border);
-  border-radius: 8px; font: inherit; font-size: 16px; padding: 4px 8px; max-width: 250px;
+.pill i { display: none; }
+.pill::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
+.pill.live { color: #8ef0c2; border-color: rgba(52,211,153,.3); background: rgba(52,211,153,.09); }
+.pill.live::before { background: var(--good); box-shadow: 0 0 10px var(--good); }
+.pill.standby { color: #a9cdfb; border-color: rgba(96,165,250,.3); background: rgba(96,165,250,.09); }
+.pill.standby::before { background: var(--person); }
+.pill.connecting, .pill.stalled { color: #fde08b; border-color: rgba(251,191,36,.3); background: rgba(251,191,36,.09); }
+.pill.connecting::before, .pill.stalled::before { background: var(--warning); }
+.pill.failed { color: #fca5a5; border-color: rgba(248,113,113,.32); background: rgba(248,113,113,.1); }
+.pill.failed::before { background: var(--critical); }
+.pill.closed, .pill.idle { color: var(--ink2); }
+.pill.closed::before, .pill.idle::before { background: var(--faint); }
+#clock { font-size: 28px; line-height: 1; font-weight: 650; letter-spacing: -.02em; min-width: 64px; color: var(--ink); }
+#doing { color: var(--ink2); font-size: .875rem; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 56vw; }
+.lamps { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.lamp {
+  display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px 0 8px;
+  border-radius: 999px; border: 1px solid var(--border); background: rgba(255,255,255,.025);
+  color: var(--muted); font-size: 16px; line-height: 1;
 }
+.lamp i { width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--axis); flex: none; }
+.lamp.on { color: var(--ink); background: rgba(255,255,255,.055); border-color: var(--border-strong); }
+.lamp.on i { background: var(--c); border-color: var(--c); box-shadow: 0 0 9px var(--c); }
+.badge { padding: 4px 10px; border-radius: 8px; background: rgba(167,139,250,.14); border: 1px solid rgba(167,139,250,.28); color: #c4b5fd; font-size: 16px; font-weight: 600; }
+.runs-wrap { display: flex; align-items: center; gap: 8px; }
+.runs-wrap .eyebrow { color: var(--faint); }
+select, input[type="text"], input[type="number"] {
+  background: #0d0f14; color: var(--ink); border: 1px solid var(--border);
+  border-radius: 10px; font-size: 16px; padding: 0 11px; height: 38px; min-width: 0;
+  transition: border-color .15s ease, box-shadow .15s ease, background-color .15s ease;
+}
+select { padding-right: 30px; max-width: 100%; text-overflow: ellipsis; }
+input::placeholder { color: var(--faint); }
+select:hover, input[type="text"]:hover, input[type="number"]:hover { border-color: var(--border-strong); }
+select:focus, input[type="text"]:focus, input[type="number"]:focus { outline: none; border-color: rgba(255,107,61,.6); box-shadow: 0 0 0 3px rgba(255,107,61,.13); }
+#runs { min-width: 150px; max-width: 220px; height: 34px; font-size: .875rem; }
+#link { color: var(--good); font-size: .75rem; line-height: 1; }
+#link.dim { color: var(--good); }
 #link.off { color: var(--warning); }
 
-/* timeline */
-#timeline svg { display: block; width: 100%; }
-#timeline text { fill: var(--muted); font-size: 16px; font-variant-numeric: tabular-nums; }
-#timeline .name { fill: var(--ink2); font-size: 16px; }
+/* ---- buttons ---- */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  height: 38px; padding: 0 14px; border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: linear-gradient(180deg, #262b36 0%, #1c202a 100%);
+  color: var(--ink); font-size: 16px; font-weight: 600; line-height: 1; white-space: nowrap;
+  transition: transform .08s ease, filter .15s ease, border-color .15s ease, background .15s ease;
+}
+.btn:hover:not(:disabled) { border-color: rgba(255,255,255,.24); filter: brightness(1.08); }
+.btn:active:not(:disabled) { transform: translateY(1px); }
+.btn:disabled { opacity: .45; cursor: default; }
+.btn svg { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+.btn.primary {
+  background: linear-gradient(180deg, #ff8d5c 0%, #f56436 100%);
+  border-color: rgba(255,255,255,.18); color: var(--accent-ink);
+  box-shadow: 0 10px 24px rgba(255,96,50,.24), inset 0 1px 0 rgba(255,255,255,.38);
+}
+.btn.primary:hover:not(:disabled) { filter: brightness(1.05); }
+.btn.danger { background: linear-gradient(180deg, rgba(248,113,113,.18), rgba(248,113,113,.08)); border-color: rgba(248,113,113,.32); color: #fecaca; }
+.btn.subtle { background: rgba(255,255,255,.04); border-color: var(--border); color: var(--ink2); }
+.btn.subtle:hover:not(:disabled) { background: rgba(255,255,255,.075); color: var(--ink); }
+.btn.big { height: 42px; padding: 0 18px; }
+.btn.sm { height: 32px; padding: 0 11px; font-size: .8125rem; border-radius: 9px; }
+.btn.link { height: auto; padding: 4px 6px; background: none; border: 0; color: var(--accent-2); font-weight: 550; font-size: .875rem; }
+.btn.link:hover:not(:disabled) { text-decoration: underline; filter: none; }
+.btn.quick, .chip {
+  height: 30px; padding: 0 12px; border-radius: 999px;
+  border: 1px solid var(--border); background: rgba(255,255,255,.035); color: var(--ink2);
+  font-family: var(--mono); font-size: 16px; font-weight: 500; line-height: 1;
+  display: inline-flex; align-items: center; transition: border-color .15s ease, color .15s ease, background .15s ease;
+}
+.btn.quick:hover, .chip:hover { border-color: rgba(255,107,61,.45); color: var(--ink); background: rgba(255,107,61,.08); }
 
-/* columns. A column scrolls when the window is too short for its sections */
-main { display: grid; grid-template-columns: clamp(360px, 25vw, 480px) minmax(0, 1fr) clamp(360px, 25vw, 480px); gap: 10px; min-height: 0; }
-.col { display: flex; flex-direction: column; gap: 10px; min-height: 0; min-width: 0; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--axis) transparent; }
+/* ---- command deck (#control) ---- */
+.deck-grid { display: grid; grid-template-columns: minmax(0, 1.08fr) minmax(0, 1fr); gap: 20px; align-items: start; }
+.deck-col { display: flex; flex-direction: column; gap: 11px; min-width: 0; }
+.deck-models { border-left: 1px solid var(--border); padding-left: 20px; }
+.ask-bar {
+  display: flex; align-items: center; gap: 9px; padding: 6px 6px 6px 10px;
+  background: #0b0d12; border: 1px solid var(--border-strong); border-radius: 14px;
+  box-shadow: inset 0 2px 8px rgba(0,0,0,.38), 0 8px 22px rgba(0,0,0,.16);
+  transition: border-color .15s ease, box-shadow .15s ease;
+}
+.ask-bar:focus-within { border-color: rgba(255,107,61,.55); box-shadow: inset 0 2px 8px rgba(0,0,0,.3), 0 0 0 3px rgba(255,107,61,.12); }
+.ask-icon { width: 34px; height: 34px; border-radius: 50%; flex: none; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent-2); }
+.ask-icon svg { width: 17px; height: 17px; stroke: currentColor; fill: none; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+#askInput { flex: 1 1 auto; min-width: 0; height: 40px; border: 0; background: transparent; padding: 0 4px; box-shadow: none; font-size: 16px; }
+#askInput:focus { box-shadow: none; border: 0; }
+.chips-row { display: flex; flex-wrap: wrap; align-items: center; gap: 7px 8px; }
+.chips-row .status.msg { margin-left: auto; }
+.session-row { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; }
+#sessionInfo {
+  display: inline-flex; align-items: center; gap: 6px; min-height: 30px; padding: 0 11px;
+  border-radius: 999px; border: 1px solid var(--border); background: rgba(255,255,255,.03);
+  font-size: .8125rem; color: var(--ink2);
+}
+#sessionInfo:empty { display: none; }
+#sessionInfo .dot, .omni .dot { margin-right: 0; }
+.session-row .status.msg { margin-left: auto; }
+.settings-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 9px 10px; }
+.field { display: flex; flex-direction: column; gap: 5px; min-width: 0; font-size: .6875rem; font-weight: 650; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.field input[type="text"], .field input[type="number"], .field select { width: 100%; text-transform: none; letter-spacing: 0; font-weight: 450; }
+.field.grow { flex: 1 1 140px; }
+.field.minutes { flex: 0 0 92px; }
+.field.agents { flex: 0 0 104px; }
+.field.check {
+  flex-direction: row; align-items: center; gap: 8px; height: 38px; padding: 0 12px 0 10px;
+  border: 1px solid var(--border); border-radius: 10px; background: #0d0f14;
+  color: var(--ink2); font-size: .8125rem; font-weight: 550; letter-spacing: 0; text-transform: none; cursor: pointer;
+}
+.field.check input[type="checkbox"] { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+.omni-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; min-height: 30px; color: var(--ink2); font-size: .8125rem; }
+.omni-row .dot { margin-right: 0; }
+#freefallNote { margin-left: auto; font-size: .75rem; color: var(--faint); }
+.model-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px 10px; }
+.model-grid .wide { grid-column: 1 / -1; }
+.pair { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); gap: 6px; }
+.pair input, .pair select { width: 100%; }
+.model-grid .status.msg { grid-column: 1 / -1; }
+.tts-box { margin-top: 14px; padding: 12px 14px 13px; border: 1px solid var(--border); border-radius: 12px; background: rgba(255,255,255,.022); display: flex; flex-direction: column; gap: 9px; }
+.tts-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+#ttsAvail { font-size: .75rem; color: var(--muted); }
+.tts-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr) minmax(0, 1.1fr) minmax(0, auto); gap: 9px 12px; align-items: end; }
+.tts-grid #ttsAudio, .tts-grid #ttsMsg, .tts-grid .tts-note { grid-column: 1 / -1; }
+.voice-pair { display: block; }
+.tts-actions-field .tts-actions { height: 38px; }
+.tts-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.file-btn { cursor: pointer; }
+.speed-row { display: flex; align-items: center; gap: 9px; height: 38px; padding: 0 11px; border: 1px solid var(--border); border-radius: 10px; background: #0d0f14; }
+.speed-row input[type="range"] { flex: 1 1 auto; min-width: 0; accent-color: var(--accent); height: 4px; }
+#ttsSpeedValue { font-family: var(--mono); font-size: .8125rem; color: var(--ink2); min-width: 42px; text-align: right; }
+#ttsAudio { width: 100%; height: 36px; border-radius: 9px; }
+.tts-note { margin: 0; color: var(--faint); font-size: .75rem; line-height: 1.45; }
+#logTail {
+  margin: 0; padding: 11px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--code);
+  color: var(--ink2); font: .8125rem/1.5 var(--mono); max-height: 190px; overflow: auto;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+
+/* ---- timeline ---- */
+#timeline svg { display: block; width: 100%; height: auto; }
+#timeline text { fill: var(--muted); font-size: 16px; font-variant-numeric: tabular-nums; }
+#timeline .name { fill: var(--ink2); }
+
+/* ---- board and cards ---- */
+main { position: relative; min-height: 380px; }
+.board { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.42fr) minmax(0, 1fr); gap: 14px; align-items: start; }
+.col { display: flex; flex-direction: column; gap: 14px; min-height: 0; min-width: 0; }
 .col > .panel { flex: none; }
 .grow { flex: 1 1 0; }
-.col > .grow { flex: 1 1 0; min-height: 140px; }
+.col > .grow { flex: 1 1 0; }
 .grow.big { flex-grow: 3; }
-.col > .grow.big { min-height: 220px; }
+#defs { max-height: 470px; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--raised-2) transparent; }
+#stream { max-height: 520px; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--raised-2) transparent; }
+#toolbox { max-height: 330px; overflow: auto; }
+.col .fill { max-height: 360px; }
+#counts { max-height: 300px; overflow: auto; }
+#times { overflow-x: auto; }
 
-dl { margin: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 3px 14px; }
-dt { color: var(--muted); white-space: nowrap; }
-dd { margin: 0; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* tools as TypeScript definitions: a title for each, then the definition in a code block */
-.defs .owner { display: flex; align-items: center; gap: 9px; margin: 22px 0 6px; padding-top: 16px; border-top: 1px solid var(--axis); font-size: 17px; font-weight: 700; color: var(--ink); }
+dl { margin: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 14px; }
+dt { color: var(--muted); white-space: nowrap; padding: 5px 0; border-bottom: 1px solid rgba(255,255,255,.045); font-size: .875rem; }
+dd { margin: 0; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 5px 0; border-bottom: 1px solid rgba(255,255,255,.045); font-size: .875rem; }
+dl dt:nth-last-of-type(1), dl dd:nth-last-of-type(1) { border-bottom: 0; }
+
+.defs .owner { display: flex; align-items: center; gap: 9px; margin: 20px 0 6px; padding-top: 14px; border-top: 1px solid var(--grid); font-size: 16px; font-weight: 700; color: var(--ink); }
 .defs .owner:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
-.defs .owner i { width: 11px; height: 11px; border-radius: 3px; background: var(--muted); flex: none; }
-.defs .hint { margin: 0 0 4px; font-size: 16px; color: var(--muted); }
-.defs .name { margin: 16px 0 7px; font: 600 16px/1.3 var(--mono); color: var(--ink); }
-.defs .code { padding: 11px 13px; border: 1px solid var(--border); border-radius: 9px; background: var(--code); box-shadow: inset 0 1px 0 rgba(255,255,255,.03); font: 16px/1.5 var(--mono); color: var(--ink2); }
-/* a wrapped line continues indented under its start */
+.defs .owner i { width: 10px; height: 10px; border-radius: 3px; background: var(--muted); flex: none; }
+.defs .hint { margin: 0 0 4px; font-size: .8125rem; color: var(--muted); }
+.defs .name { margin: 14px 0 6px; font: 600 16px/1.3 var(--mono); color: var(--ink); }
+.defs .code {
+  padding: 11px 13px; border: 1px solid var(--border); border-radius: 10px; background: var(--code);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.03); font: .8125rem/1.55 var(--mono); color: var(--ink2);
+  overflow-x: auto;
+}
 .defs .code div { padding-left: calc(var(--i) * 2ch + 2ch); text-indent: -2ch; overflow-wrap: anywhere; }
 .defs .kw { color: var(--muted); }
 .defs .fn { color: var(--ink); font-weight: 600; }
-.defs .ty { color: #6aa7f0; }
-.tag { display: inline-block; margin-left: 8px; padding: 0 8px; border-radius: 6px; background: var(--raised); color: var(--ink2); font-size: 16px; font-weight: 400; }
+.defs .ty { color: #7db4fb; }
+.tag { display: inline-block; margin-left: 7px; padding: 1px 7px; border-radius: 6px; background: var(--raised); color: var(--ink2); font-size: .6875rem; font-weight: 500; }
 .tag.voice { background: none; box-shadow: inset 0 0 0 1px var(--axis); color: var(--ink); }
-.meter { display: inline-block; width: 64px; height: 8px; margin-right: 8px; border-radius: 4px; vertical-align: 1px; overflow: hidden; background: color-mix(in srgb, var(--c) 28%, transparent); }
+.meter { display: inline-block; width: 64px; height: 7px; margin-right: 8px; border-radius: 4px; vertical-align: 1px; overflow: hidden; background: color-mix(in srgb, var(--c) 28%, transparent); }
 .meter b { display: block; height: 100%; border-radius: 4px; background: var(--c); }
 
 table { width: 100%; border-collapse: collapse; table-layout: fixed; }
-th { text-align: left; font-weight: 500; color: var(--muted); font-size: 16px; padding: 4px 10px 4px 0; position: sticky; top: 0; z-index: 1; background: #20232b; }
-td { padding: 6px 10px 6px 0; border-top: 1px solid var(--grid); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: top; }
+th { text-align: left; font-weight: 650; color: var(--faint); font-size: .6875rem; letter-spacing: .06em; text-transform: uppercase; padding: 6px 10px 6px 0; position: sticky; top: 0; z-index: 1; background: #15181f; }
+td { padding: 7px 10px 7px 0; border-top: 1px solid rgba(255,255,255,.055); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: top; font-size: .875rem; }
 tr:has(th) + tr td { border-top: 0; }
 th.r, td.r { text-align: right; padding-right: 0; }
-th:first-child, td:first-child { padding-left: 9px; }
-th:last-child, td:last-child { padding-right: 9px; }
+th:first-child, td:first-child { padding-left: 8px; }
+th:last-child, td:last-child { padding-right: 8px; }
 th:first-child { border-radius: 8px 0 0 8px; }
 th:last-child { border-radius: 0 8px 8px 0; }
 tr.error td { color: var(--ink); }
 .mark { display: inline-block; width: 18px; margin-right: 4px; font-style: normal; }
 .ok { color: var(--muted); } .bad { color: var(--critical); } .run { color: var(--ink); } .warn { color: var(--warning); } .fine { color: var(--good); }
-.dot { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 8px; background: var(--c, var(--axis)); }
+.dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 8px; background: var(--c, var(--axis)); flex: none; }
+#times table { min-width: 590px; }
+#tools { min-width: 520px; }
+#agents { min-width: 100%; }
 
 /* cost */
-#total { font-size: 56px; font-weight: 650; line-height: 1.05; letter-spacing: -1px; }
-.split { display: flex; gap: 3px; height: 10px; margin: 10px 0 10px; }
+#total { font-size: 44px; font-weight: 650; line-height: 1.05; letter-spacing: -.025em; }
+.split { display: flex; gap: 3px; height: 9px; margin: 11px 0; }
 .split b { display: block; height: 100%; border-radius: 5px; min-width: 0; }
-.legend { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 4px 12px; }
+.billing { display: flex; align-items: center; gap: 7px; margin: 8px 0 11px; font-weight: 550; font-size: .875rem; }
+.billing .dot { margin-right: 0; }
+.billing.standby { color: var(--person); } .billing.none { color: var(--muted); font-weight: 450; }
+.legend { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 5px 12px; font-size: .875rem; }
 .legend .r { text-align: right; }
 
 /* stream */
-.stream div { display: grid; grid-template-columns: 62px 104px minmax(0, 1fr); gap: 10px; padding: 3px 0; }
-.stream .t { color: var(--muted); text-align: right; }
-.stream .k { color: var(--muted); white-space: nowrap; }
-/* whole messages, wrapped onto as many lines as they need */
-.stream .x { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink2); }
+.stream div { display: grid; grid-template-columns: 48px 94px minmax(0, 1fr); gap: 10px; padding: 6px 0; border-bottom: 1px solid rgba(255,255,255,.045); align-items: baseline; }
+.stream .t { color: var(--faint); text-align: right; font-family: var(--mono); font-size: .75rem; }
+.stream .k { color: var(--muted); white-space: nowrap; font-size: .75rem; display: inline-flex; align-items: center; }
+.stream .k .dot { margin-right: 6px; }
+.stream .x { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink2); font-size: .875rem; line-height: 1.45; }
 .stream .person .x, .stream .model .x { color: var(--ink); }
 .stream .raw .x { color: var(--muted); }
 .stream .backend .x { color: var(--ink); }
-/* token counts and cost, after what the backend wrote. They stay together and wrap only when longer than the row */
-.stream .x .m { display: inline-block; max-width: 100%; margin-left: 12px; font-style: normal; color: var(--muted); white-space: normal; }
+.stream .x .m { display: inline-block; max-width: 100%; margin-left: 10px; font-style: normal; color: var(--faint); white-space: normal; font-size: .75rem; }
 .stream .error .x { color: var(--ink); }
-.counts { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; }
-.counts span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink2); }
-#empty { position: fixed; inset: 0; display: none; place-items: center; background: var(--page); text-align: center; color: var(--ink2); font-size: 18px; line-height: 1.7; }
-#empty code { font-family: var(--mono); color: var(--ink); background: var(--raised); padding: 1px 6px; border-radius: 4px; }
+.counts { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 12px; font-size: .875rem; }
+.counts span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink2); padding: 5px 0; border-bottom: 1px solid rgba(255,255,255,.045); }
+.counts span:nth-child(even) { text-align: right; color: var(--muted); }
+
+/* empty state */
+#empty { position: absolute; inset: 0; z-index: 5; display: none; place-items: center; background: radial-gradient(520px 280px at 50% 34%, rgba(255,107,61,.09), transparent 70%), rgba(8,9,12,.93); border: 1px dashed var(--border-strong); border-radius: var(--radius); text-align: center; color: var(--ink2); font-size: 18px; line-height: 1.65; padding: 26px; backdrop-filter: blur(5px); }
+#empty > div { max-width: 560px; }
+#empty h3 { margin: 14px 0 4px; font-size: 24px; color: var(--ink); letter-spacing: -.01em; }
+#empty p { margin: 6px 0; }
+#empty code { font-family: var(--mono); font-size: .875rem; color: var(--ink); background: var(--raised); padding: 2px 7px; border-radius: 6px; }
+.empty-orb { width: 58px; height: 58px; margin: 0 auto; border-radius: 50%; background: radial-gradient(circle at 34% 30%, #ffd7b8 0%, #ff9159 34%, #ff5d31 72%, #cf3d17 100%); box-shadow: 0 0 0 8px rgba(255,107,61,.08), 0 0 44px rgba(255,107,61,.3); }
+
+/* ---- responsive ---- */
+@media (max-width: 1320px) {
+  .board { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .deck-grid { grid-template-columns: 1fr; }
+  .deck-models { border-left: 0; padding-left: 0; border-top: 1px solid var(--border); padding-top: 14px; }
+  .tts-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .tts-actions-field .tts-actions { height: auto; }
+}
+@media (max-width: 1080px) {
+  .app { grid-template-columns: minmax(0, 1fr); }
+  .sidebar {
+    position: sticky; top: 0; height: auto; z-index: 40; min-width: 0; max-width: 100vw; overflow: hidden;
+    flex-direction: column; gap: 9px; padding: 9px 14px 8px;
+    border-right: 0; border-bottom: 1px solid var(--border);
+    background: rgba(11,13,17,.96); backdrop-filter: blur(14px);
+  }
+  .nav { width: 100%; max-width: 100%; }
+  .brand { padding: 0 2px; }
+  .brand img { width: 30px; height: 30px; border-radius: 9px; }
+  .brand strong { font-size: 18px; }
+  .brand span { display: none; }
+  .nav { flex-direction: row; overflow-x: auto; overflow-y: hidden; gap: 4px; padding-bottom: 2px; }
+  .nav-label { display: none; }
+  .nav a { white-space: nowrap; padding: 5px 10px; }
+  .side-foot { display: none; }
+  .workspace { padding: 12px 14px 34px; gap: 12px; }
+  .topbar { position: static; }
+  #doing { max-width: 72vw; }
+}
+@media (max-width: 900px) {
+  .board { grid-template-columns: 1fr; }
+  .topbar > .spacer { display: none; }
+  .lamps { order: 5; width: 100%; }
+}
+@media (max-width: 620px) {
+  .workspace { padding: 10px 10px 28px; }
+  .panel { padding: 13px 13px 15px; border-radius: 14px; }
+  .panel > h2 { font-size: 19px; flex-wrap: wrap; }
+  .panel > h2 span { margin-left: 0; flex-basis: 100%; text-align: left; font-size: .8125rem; }
+  .model-grid, .tts-grid, .pair { grid-template-columns: 1fr; }
+  .tts-grid > * { grid-column: auto; }
+  .model-grid .wide { grid-column: auto; }
+  .topbar { padding: 11px 12px; gap: 10px; }
+  .status-cluster { flex: 1 1 100%; }
+  .orb { width: 36px; height: 36px; }
+  #clock { font-size: 24px; }
+  #runs { max-width: 150px; min-width: 110px; }
+  .stream div { grid-template-columns: 38px 72px minmax(0, 1fr); gap: 7px; }
+  .field.minutes, .field.agents { flex: 1 1 110px; }
+  .empty-orb { width: 46px; height: 46px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after { animation-duration: .001ms !important; transition-duration: .001ms !important; }
+}
 </style>
 </head>
 <body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCIgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0Ij4KICA8dGl0bGU+R1BULUxpdmUgU2NyZWVuIEFnZW50PC90aXRsZT4KICA8IS0tIEEgd2FybSBsaXN0ZW5pbmcgb3JiIHdpdGggYSB2b2ljZSB3YXZlZm9ybSBpbnNpZGUsIG9uIGEgZGFyayBnbGFzcyB0aWxlLiAtLT4KICA8ZGVmcz4KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0idGlsZSIgeDE9IjAiIHkxPSIwIiB4Mj0iMCIgeTI9IjEiPgogICAgICA8c3RvcCBvZmZzZXQ9IjAiIHN0b3AtY29sb3I9IiMyYjJkMzYiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIwLjU1IiBzdG9wLWNvbG9yPSIjMTcxOTFmIi8+CiAgICAgIDxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iIzBjMGQxMSIvPgogICAgPC9saW5lYXJHcmFkaWVudD4KICAgIDxyYWRpYWxHcmFkaWVudCBpZD0ib3JiIiBjeD0iMC4zNiIgY3k9IjAuMyIgcj0iMC44Ij4KICAgICAgPHN0b3Agb2Zmc2V0PSIwIiBzdG9wLWNvbG9yPSIjZmZkN2I4Ii8+CiAgICAgIDxzdG9wIG9mZnNldD0iMC4zOCIgc3RvcC1jb2xvcj0iI2ZmOTE1OSIvPgogICAgICA8c3RvcCBvZmZzZXQ9IjAuNzgiIHN0b3AtY29sb3I9IiNmZjYyMzQiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjZDgzZjFhIi8+CiAgICA8L3JhZGlhbEdyYWRpZW50PgogICAgPHJhZGlhbEdyYWRpZW50IGlkPSJnbG93IiBjeD0iMC41IiBjeT0iMC41IiByPSIwLjUiPgogICAgICA8c3RvcCBvZmZzZXQ9IjAuNTUiIHN0b3AtY29sb3I9IiNmZjdhNDUiIHN0b3Atb3BhY2l0eT0iMC4zOCIvPgogICAgICA8c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiNmZjdhNDUiIHN0b3Atb3BhY2l0eT0iMCIvPgogICAgPC9yYWRpYWxHcmFkaWVudD4KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0icmltIiB4MT0iMCIgeTE9IjAiIHgyPSIxIiB5Mj0iMSI+CiAgICAgIDxzdG9wIG9mZnNldD0iMCIgc3RvcC1jb2xvcj0iI2ZmZmZmZiIgc3RvcC1vcGFjaXR5PSIwLjI4Ii8+CiAgICAgIDxzdG9wIG9mZnNldD0iMC40NSIgc3RvcC1jb2xvcj0iI2ZmZmZmZiIgc3RvcC1vcGFjaXR5PSIwLjA0Ii8+CiAgICAgIDxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iI2ZmZmZmZiIgc3RvcC1vcGFjaXR5PSIwLjEiLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgPC9kZWZzPgogIDxyZWN0IHdpZHRoPSI2NCIgaGVpZ2h0PSI2NCIgcng9IjE2IiBmaWxsPSJ1cmwoI3RpbGUpIi8+CiAgPHJlY3QgeD0iMSIgeT0iMSIgd2lkdGg9IjYyIiBoZWlnaHQ9IjYyIiByeD0iMTUiIGZpbGw9Im5vbmUiIHN0cm9rZT0idXJsKCNyaW0pIiBzdHJva2Utd2lkdGg9IjIiLz4KICA8Y2lyY2xlIGN4PSIzMiIgY3k9IjMyIiByPSIyNiIgZmlsbD0idXJsKCNnbG93KSIvPgogIDxjaXJjbGUgY3g9IjMyIiBjeT0iMzIiIHI9IjIxLjUiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2ZmZmZmZiIgc3Ryb2tlLW9wYWNpdHk9IjAuMTQiIHN0cm9rZS13aWR0aD0iMiIvPgogIDxjaXJjbGUgY3g9IjMyIiBjeT0iMzIiIHI9IjIxLjUiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2ZmOGI1YyIgc3Ryb2tlLW9wYWNpdHk9IjAuNSIgc3Ryb2tlLXdpZHRoPSIyIiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1kYXNoYXJyYXk9IjE3IDExOCIgc3Ryb2tlLWRhc2hvZmZzZXQ9Ii0yNCIvPgogIDxjaXJjbGUgY3g9IjMyIiBjeT0iMzIiIHI9IjE0LjUiIGZpbGw9InVybCgjb3JiKSIvPgogIDxlbGxpcHNlIGN4PSIyNi44IiBjeT0iMjQuNiIgcng9IjYuNCIgcnk9IjMuMiIgZmlsbD0iI2ZmZmZmZiIgZmlsbC1vcGFjaXR5PSIwLjMiIHRyYW5zZm9ybT0icm90YXRlKC0yOCAyNi44IDI0LjYpIi8+CiAgPGcgZmlsbD0iI2ZmZmZmZiI+CiAgICA8cmVjdCB4PSIyNS4xIiB5PSIyOC40IiB3aWR0aD0iMy4yIiBoZWlnaHQ9IjcuMiIgcng9IjEuNiIvPgogICAgPHJlY3QgeD0iMzAuNCIgeT0iMjQuNiIgd2lkdGg9IjMuMiIgaGVpZ2h0PSIxNC44IiByeD0iMS42Ii8+CiAgICA8cmVjdCB4PSIzNS43IiB5PSIyNy4yIiB3aWR0aD0iMy4yIiBoZWlnaHQ9IjkuNiIgcng9IjEuNiIvPgogIDwvZz4KPC9zdmc+Cg==" alt="" width="38" height="38">
+      <div><strong>GPT-Live</strong><span>Screen Agent</span></div>
+    </div>
+    <nav class="nav" aria-label="Dashboard sections">
+      <span class="nav-label">Operate</span>
+      <a href="#control" class="active" data-nav="control"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10M14 4v6M8 14v6"/></svg>Command deck</a>
+      <a href="#timeline" data-nav="timeline"><svg viewBox="0 0 24 24"><path d="M3 12h4l2.5-7 4 14 2.5-7h5"/></svg>Timeline</a>
+      <span class="nav-label">Observe</span>
+      <a href="#stream" data-nav="stream"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg>Event stream</a>
+      <a href="#toolbox" data-nav="toolbox"><svg viewBox="0 0 24 24"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L4 17l3 3 5.3-5.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2.4-.6-.6-2.4z"/></svg>Tool calls</a>
+      <a href="#agents" data-nav="agents"><svg viewBox="0 0 24 24"><rect x="5" y="8" width="14" height="11" rx="3"/><path d="M12 8V4M9 13h.01M15 13h.01M9 16h6M2 12h3M19 12h3"/></svg>Agents</a>
+      <span class="nav-label">Insight</span>
+      <a href="#cost" data-nav="cost"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="3"/><path d="M3 10h18M7 15h4"/></svg>Cost &amp; usage</a>
+      <a href="#backend" data-nav="backend"><svg viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2"/><path d="M10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4"/></svg>Reasoning model</a>
+      <a href="#times" data-nav="times"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l2.5 2"/></svg>Response times</a>
+      <a href="#events" data-nav="events"><svg viewBox="0 0 24 24"><path d="M5 20V10M12 20V4M19 20v-7"/></svg>Events by type</a>
+      <span class="nav-label">Configure</span>
+      <a href="#session" data-nav="session"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>Session</a>
+      <a href="#modes" data-nav="modes"><svg viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9M15 4v6M9 14v6"/></svg>Modes</a>
+      <a href="#definitions" data-nav="definitions"><svg viewBox="0 0 24 24"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5M13 4l-2 16"/></svg>Tools</a>
+    </nav>
+    <div class="side-foot">
+      <div class="side-status"><span id="link" title="Connection to the dashboard server">●</span><span>Local dashboard</span></div>
+      <div class="side-hint">Runs on 127.0.0.1. No external requests, no keys in the page.</div>
+      <a class="side-link" href="/remote">Remote voice console ↗</a>
+    </div>
+  </aside>
 
-<header class="panel">
-  <img class="logo" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCIgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0Ij4KICA8dGl0bGU+R1BULUxpdmUgZGFzaGJvYXJkPC90aXRsZT4KICA8IS0tIEEgbGl2ZSBvcmIgd2F0Y2hlZCBieSB0aGUgdGhyZWUgdGhpbmdzIHRoZSBkYXNoYm9hcmQgdHJhY2tzIGFyb3VuZCBpdDoKICAgICAgIHRoZSBwZXJzb24gKGJsdWUpLCB0aGUgYmFja2VuZCBtb2RlbCAoZ3JlZW4pIGFuZCB0aGUgdG9vbHMgKGFtYmVyKS4gLS0+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9Imljb24tdGlsZSIgeDE9IjAiIHkxPSIwIiB4Mj0iMCIgeTI9IjEiPgogICAgICA8c3RvcCBvZmZzZXQ9IjAiIHN0b3AtY29sb3I9IiMyYTJhMzAiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjMTIxMjE1Ii8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogICAgPHJhZGlhbEdyYWRpZW50IGlkPSJpY29uLW9yYiIgY3g9IjAuMzgiIGN5PSIwLjM0IiByPSIwLjc1Ij4KICAgICAgPHN0b3Agb2Zmc2V0PSIwIiBzdG9wLWNvbG9yPSIjZmZiMDhhIi8+CiAgICAgIDxzdG9wIG9mZnNldD0iMC41NSIgc3RvcC1jb2xvcj0iI2YwNzAzYyIvPgogICAgICA8c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiNjNzQ2MWEiLz4KICAgIDwvcmFkaWFsR3JhZGllbnQ+CiAgPC9kZWZzPgogIDxyZWN0IHdpZHRoPSI2NCIgaGVpZ2h0PSI2NCIgcng9IjE1IiBmaWxsPSJ1cmwoI2ljb24tdGlsZSkiLz4KICA8cmVjdCB4PSIxIiB5PSIxIiB3aWR0aD0iNjIiIGhlaWdodD0iNjIiIHJ4PSIxNCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmZmZmZmIiBzdHJva2Utb3BhY2l0eT0iMC4xNiIgc3Ryb2tlLXdpZHRoPSIyIi8+CiAgPGcgZmlsbD0ibm9uZSIgc3Ryb2tlLXdpZHRoPSI2IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHRyYW5zZm9ybT0icm90YXRlKC05MCAzMiAzMikiPgogICAgPGNpcmNsZSBjeD0iMzIiIGN5PSIzMiIgcj0iMjAiIHN0cm9rZT0iIzM5ODdlNSIgc3Ryb2tlLWRhc2hhcnJheT0iMjkuOSA5NS44Ii8+CiAgICA8Y2lyY2xlIGN4PSIzMiIgY3k9IjMyIiByPSIyMCIgc3Ryb2tlPSIjMTk5ZTcwIiBzdHJva2UtZGFzaGFycmF5PSIyOS45IDk1LjgiIHN0cm9rZS1kYXNob2Zmc2V0PSItNDEuOSIvPgogICAgPGNpcmNsZSBjeD0iMzIiIGN5PSIzMiIgcj0iMjAiIHN0cm9rZT0iI2M5ODUwMCIgc3Ryb2tlLWRhc2hhcnJheT0iMjkuOSA5NS44IiBzdHJva2UtZGFzaG9mZnNldD0iLTgzLjgiLz4KICA8L2c+CiAgPGNpcmNsZSBjeD0iMzIiIGN5PSIzMiIgcj0iMTAuNSIgZmlsbD0idXJsKCNpY29uLW9yYikiLz4KPC9zdmc+Cg==" alt="" width="30" height="30">
-  <span class="brand">GPT-Live session</span>
-  <span id="state" class="pill connecting"><i>◌</i><span>waiting</span></span>
-  <span id="clock" class="num">0:00</span>
-  <span class="lamps" id="lamps"></span>
-  <span id="doing"></span>
-  <span class="spacer"></span>
-  <span id="replay" class="badge" hidden></span>
-  <select id="runs" title="Run shown"></select>
-  <span id="link" class="dim" title="Connection to the dashboard server">●</span>
-</header>
+  <div class="workspace">
+    <header class="panel topbar" id="topbar" data-state="connecting">
+      <div class="status-cluster">
+        <span class="orb" aria-hidden="true"></span>
+        <div class="status-text">
+          <div class="status-line">
+            <span id="state" class="pill connecting"><i>◌</i><span>waiting</span></span>
+            <span id="clock" class="num">0:00</span>
+          </div>
+          <span id="doing">Ready</span>
+        </div>
+      </div>
+      <span class="lamps" id="lamps"></span>
+      <span class="spacer"></span>
+      <span id="replay" class="badge" hidden></span>
+      <label class="runs-wrap"><span class="eyebrow">Run</span><select id="runs" title="Run shown"></select></label>
+    </header>
 
-<section class="panel" id="timeline">
-  <h2>Last 90 seconds <span id="range"></span></h2>
-  <div id="lanes"></div>
-</section>
+    <section class="panel" id="control">
+      <h2>Command deck <span>Ask, run a session, switch models and tune the voice</span></h2>
+      <div class="control">
+        <div class="deck-grid">
+          <div class="deck-col deck-run">
+            <div class="ask-bar">
+              <span class="ask-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3v10M8 7v2M16 7v2M5 11v4a7 7 0 0 0 14 0v-4"/><path d="M12 21v-2"/></svg></span>
+              <input id="askInput" type="text" maxlength="1000" placeholder="Ask the screen agent or type a command…" autocomplete="off">
+              <button type="button" class="btn primary" id="askBtn">Send</button>
+            </div>
+            <div class="chips-row">
+              <button type="button" class="btn quick" data-ask="/explain">/explain</button>
+              <button type="button" class="btn quick" data-ask="/changes">/changes</button>
+              <button type="button" class="btn quick" data-ask="/next">/next</button>
+              <span id="askMsg" class="status msg"></span>
+            </div>
+            <div class="session-row">
+              <button type="button" class="btn primary big" id="startBtn"><svg viewBox="0 0 24 24"><path d="M7 4.5l12 7.5-12 7.5z" fill="currentColor" stroke="none"/></svg>Start session</button>
+              <button type="button" class="btn danger big" id="stopBtn"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/></svg>Stop</button>
+              <span id="sessionInfo" class="status"></span>
+              <button type="button" class="btn link" id="logBtn" hidden>View log tail</button>
+              <span id="sessionMsg" class="status msg"></span>
+            </div>
+            <div class="settings-row">
+              <label class="field grow">Target
+                <input id="targetInput" type="text" maxlength="200" placeholder="display">
+              </label>
+              <label class="field minutes">Minutes
+                <input id="minutesInput" type="number" min="1" max="120" step="1">
+              </label>
+              <label class="field check"><input id="voiceInput" type="checkbox"> Voice</label>
+              <label class="field agents">Agents
+                <select id="agentModeInput"><option value="pi">pi</option><option value="herdr">herdr</option></select>
+              </label>
+            </div>
+            <pre id="logTail" hidden></pre>
+          </div>
 
-<main>
-  <div class="col">
-    <section class="panel"><h2>Session</h2><dl id="session"></dl></section>
-    <section class="panel"><h2>Modes</h2><div id="modes"></div></section>
-    <section class="panel grow big" id="definitions"><h2>Tools <span id="defcount"></span></h2><div class="fill defs" id="defs"></div></section>
-    <section class="panel grow"><h2>Events by type <span id="events"></span></h2><div class="fill"><div class="counts num" id="counts"></div></div></section>
+          <div class="deck-col deck-models">
+            <div class="omni-row omni" title="OmniRoute model catalog">
+              <span id="omniDot" class="dot"></span><span id="omniText">OmniRoute: checking…</span>
+              <button type="button" class="btn subtle sm" id="refreshModels">Refresh models</button>
+              <span id="freefallNote" class="dim"></span>
+            </div>
+            <div class="model-grid">
+              <label class="field wide">Live model
+                <span class="pair">
+                  <select id="liveModel" aria-label="Live model"></select>
+                  <input id="liveModelInput" type="text" maxlength="200" placeholder="auto/best-free" spellcheck="false" autocomplete="off">
+                </span>
+              </label>
+              <label class="field wide">Backend model
+                <span class="pair">
+                  <select id="backendModel" aria-label="Backend model"></select>
+                  <input id="backendModelInput" type="text" maxlength="200" placeholder="auto/best-free" spellcheck="false" autocomplete="off">
+                </span>
+              </label>
+              <label class="field wide">Agent model
+                <input id="agentModelInput" type="text" maxlength="200" placeholder="empty = session model" spellcheck="false" autocomplete="off">
+              </label>
+              <span id="modelMsg" class="status msg"></span>
+            </div>
+          </div>
+        </div>
+        <div class="tts-box">
+          <div class="tts-head"><span class="eyebrow">Voice &amp; speech</span><span id="ttsAvail"></span></div>
+          <div class="tts-grid">
+            <label class="field">Engine
+              <select id="ttsEngineInput" aria-label="TTS engine">
+                <option value="auto">Auto · best available</option>
+                <option value="chatterbox">Chatterbox Turbo</option>
+                <option value="kokoro">Kokoro 82M</option>
+                <option value="piper">Piper</option>
+                <option value="sapi">System · Windows SAPI</option>
+              </select>
+            </label>
+            <label class="field">Voice
+              <span class="pair voice-pair"><select id="ttsVoiceSelect" aria-label="TTS voice"></select></span>
+            </label>
+            <label class="field">Speed
+              <span class="speed-row"><input id="ttsSpeedInput" type="range" min="0.5" max="2" step="0.05" value="1"><output id="ttsSpeedValue" for="ttsSpeedInput">1.00×</output></span>
+            </label>
+            <div class="field tts-actions-field">Preview
+              <span class="tts-actions">
+                <button type="button" class="btn subtle" id="ttsPreviewBtn">Preview voice</button>
+                <label class="btn subtle file-btn" for="voiceUploadInput">Upload WAV</label>
+                <input id="voiceUploadInput" type="file" accept=".wav,audio/wav" hidden>
+              </span>
+            </div>
+            <audio id="ttsAudio" controls hidden></audio>
+            <span id="ttsMsg" class="status msg"></span>
+            <p class="tts-note">Chatterbox Turbo gives the most natural, expressive voice (loads once per session on the GPU). Kokoro is a fast CPU fallback with 54 voices; Windows SAPI is instant. Upload a 5–120 s 16-bit WAV to clone a voice with Chatterbox; changes apply on the next turn.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel" id="timeline">
+      <h2>Last 90 seconds <span id="range"></span></h2>
+      <div id="lanes"></div>
+    </section>
+
+    <main>
+      <div class="board">
+        <div class="col">
+          <section class="panel"><h2>Session</h2><dl id="session"></dl></section>
+          <section class="panel"><h2>Modes</h2><div id="modes"></div></section>
+          <section class="panel grow big" id="definitions"><h2>Tools <span id="defcount"></span></h2><div class="fill defs" id="defs"></div></section>
+        </div>
+        <div class="col">
+          <section class="panel grow big"><h2>Event stream <span>newest last</span></h2><div class="fill stream num" id="stream"></div></section>
+          <section class="panel"><h2>Response times <span>seconds</span></h2><div id="times"></div></section>
+          <section class="panel grow"><h2>Tool calls <span id="toolcount"></span></h2><div class="fill" id="toolbox"><table id="tools"></table></div></section>
+        </div>
+        <div class="col">
+          <section class="panel"><h2>Cost <span id="rate"></span></h2><div id="cost"></div></section>
+          <section class="panel"><h2>Reasoning model <span>backend</span></h2><dl id="backend"></dl></section>
+          <section class="panel grow"><h2>Agents <span id="agentcount"></span></h2><div class="fill"><table id="agents"></table></div></section>
+          <section class="panel grow"><h2>Events by type <span id="events"></span></h2><div class="fill"><div class="counts num" id="counts"></div></div></section>
+        </div>
+      </div>
+      <div id="empty"></div>
+    </main>
   </div>
-  <div class="col">
-    <section class="panel grow big"><h2>Event stream <span>newest last</span></h2><div class="fill stream num" id="stream"></div></section>
-    <section class="panel"><h2>Response times <span>seconds</span></h2><div id="times"></div></section>
-    <section class="panel grow"><h2>Tool calls <span id="toolcount"></span></h2><div class="fill" id="toolbox"><table id="tools"></table></div></section>
-  </div>
-  <div class="col">
-    <section class="panel"><h2>Cost <span id="rate"></span></h2><div id="cost"></div></section>
-    <section class="panel"><h2>Reasoning model <span>backend</span></h2><dl id="backend"></dl></section>
-    <section class="panel grow"><h2>Agents <span id="agentcount"></span></h2><div class="fill"><table id="agents"></table></div></section>
-  </div>
-</main>
-
-<div id="empty"></div>
+</div>
 
 <script>
 const $ = (id) => document.getElementById(id);
@@ -239,6 +668,27 @@ for (const section of document.querySelectorAll("section.panel")) {
   });
   apply();
 }
+
+// Sidebar: highlight the section in view and stay in sync with clicks.
+const navLinks = [...document.querySelectorAll(".nav a[data-nav]")];
+function setActiveNav(id) {
+  for (const link of navLinks) link.classList.toggle("active", link.dataset.nav === id);
+}
+for (const link of navLinks) {
+  link.addEventListener("click", () => setActiveNav(link.dataset.nav));
+}
+if ("IntersectionObserver" in window) {
+  const spy = new IntersectionObserver((entries) => {
+    const visible = entries.filter((entry) => entry.isIntersecting)
+      .sort((a, b) => b.intersectionRatio - a.intersectionRatio);
+    if (visible.length) setActiveNav(visible[0].target.id);
+  }, { rootMargin: "-18% 0px -64% 0px", threshold: [0.05, 0.3, 0.6] });
+  for (const link of navLinks) {
+    const section = document.getElementById(link.dataset.nav);
+    if (section) spy.observe(section);
+  }
+}
+
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const int = (n) => (n ?? 0).toLocaleString("en-US");
 const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
@@ -267,7 +717,7 @@ const maskRunIds = (text) =>
   String(text ?? "")
     .replace(RUN_ID_RE, (id) => sessionLabel(id))
     .replace(RUN_PATH_PARTIAL_RE, (_, prefix, id) => prefix + sessionLabel(id));
-const ACTORS = [["person", "Person"], ["model", "GPT-Live"], ["backend", "Backend"], ["tool", "Tool"]];
+const ACTORS = [["person", "Person"], ["model", "Live model"], ["backend", "Backend"], ["tool", "Tool"]];
 const STATES = { live: ["●", "live"], standby: ["◐", "standby"], connecting: ["◌", "connecting"], closed: ["■", "closed"], failed: ["✕", "failed"], stalled: ["▲", "stalled"] };
 const AGENT = {
   working: ["▶", "run"], starting: ["▶", "run"], idle: ["✓", "fine"], done: ["✓", "fine"], finished: ["✓", "fine"],
@@ -360,7 +810,8 @@ function bars(values, actor) {
 }
 
 function timeline(tl) {
-  const box = $("lanes"), width = Math.max(300, box.clientWidth), left = 108, lane = 20, gap = 5, top = 2, axis = 25;
+  const box = $("lanes"), width = Math.max(280, box.clientWidth || 0), narrow = width < 520;
+  const left = narrow ? 86 : 108, lane = 20, gap = 5, top = 2, axis = 25;
   const span = tl.end - tl.start, x = (t) => left + ((Math.min(t, tl.end) - tl.start) / span) * (width - left - 4);
   const height = top + ACTORS.length * (lane + gap) + axis;
   let out = "";
@@ -372,7 +823,7 @@ function timeline(tl) {
   ACTORS.forEach(([key, name], i) => {
     const y = top + i * (lane + gap);
     out += `<rect x="0" y="${y + (lane - 11) / 2}" width="11" height="11" rx="3" fill="var(--${key})"/>`;
-    out += `<text class="name" x="20" y="${y + lane / 2 + 5.5}">${name}</text>`;
+    out += `<text class="name" x="18" y="${y + lane / 2 + 5.5}">${name}</text>`;
     out += `<rect x="${left}" y="${y}" width="${width - left - 4}" height="${lane}" rx="5" fill="rgba(255,255,255,.045)"/>`;
     for (const s of tl[key]) {
       const a = x(s.a), w = Math.max(3, x(s.b) - a - 1);
@@ -385,20 +836,33 @@ function timeline(tl) {
 }
 
 function render(s) {
-  const empty = $("empty");
+  const empty = $("empty"), topbar = $("topbar");
   if (!s.run) {
+    liveState = null;
     empty.style.display = "grid";
-    empty.innerHTML = `<div>No runs found in<br><code>${esc(s.where || "")}</code><br>Start a session with <code>just agent live</code><br>or play a recorded one with <code>just dash replay</code>.</div>`;
+    empty.innerHTML = `<div><div class="empty-orb" aria-hidden="true"></div><h3>No session yet</h3><p>No runs found in<br><code>${esc(s.where || "")}</code></p><p>Pick models above and press <b>Start session</b>,<br>or play a recorded one with <code>just dash replay</code>.</p></div>`;
+    $("state").className = "pill idle";
+    put("state", `<i>◌</i><span>ready</span>`);
+    topbar.dataset.state = "idle";
+    put("doing", "Start a session to begin");
+    put("lamps", "");
+    put("runs", `<option value="latest">Newest run</option>`);
     return;
   }
   empty.style.display = "none";
   const se = s.session, [icon, word] = STATES[se.state] || STATES.connecting;
+  liveState = se.state;
+  topbar.dataset.state = se.state;
   put("state", `<i>${icon}</i><span>${word}</span>`);
   $("state").className = "pill " + se.state;
   $("state").title = maskRunIds(se.error) || (se.state === "stalled" ? `No events for ${Math.round(s.quiet)} s and no close event.` : "");
   put("clock", clock(se.clock));
   put("lamps", ACTORS.map(([k, name]) => `<span class="lamp${s.activity[k] ? " on" : ""}" style="--c:var(--${k})"><i></i>${name}</span>`).join(""));
-  put("doing", esc(s.activity.label));
+  const activity = String(s.activity.label || "").trim();
+  const doing = activity && activity.toLowerCase() !== word.toLowerCase()
+    ? activity
+    : (se.state === "closed" ? "Session ended" : se.state === "stalled" ? "No events recently" : se.state === "failed" ? "Session failed" : "Ready");
+  put("doing", esc(doing));
   $("replay").hidden = !s.replay;
   if (s.replay) { put("replay", `replay ${s.replay.speed}x`); $("replay").title = `Replay of ${maskRunIds(s.replay.source)}, not a live session`; }
   const options = `<option value="latest"${want === "latest" ? " selected" : ""}>Newest run${want === "latest" ? ": " + esc(sessionLabel(s.run)) : ""}</option>` +
@@ -411,6 +875,7 @@ function render(s) {
   const left = se.limit_seconds ? Math.max(0, se.limit_seconds - se.clock) : null;
   put("session", rows([
     ["Live model", esc(se.live_model || "?")],
+    se.local_loop && ["Billing", "local free loop"],
     ["Started", se.wall ? new Date(se.wall * 1000).toLocaleTimeString() : none("not recorded")],
     left != null && ["Time limit", clock(se.limit_seconds) + (se.state === "live" ? `, ${clock(left)} left` : "")],
     ["Screen frames sent", `${int(se.frames)}${se.fps ? ` <span class="dim">${se.fps}/s</span>` : ""}`],
@@ -425,6 +890,9 @@ function render(s) {
     ["Delegation", esc(m.delegation || "?")],
     ["Input", esc(m.input || "?")],
     ["Sharing", esc(m.target || "?"), m.target],
+    m.provider && ["Provider", esc(m.provider)],
+    m.local_loop && ["Loop", "local (free)"],
+    m.tts_engine && ["Voice engine", esc(m.tts_engine) + (m.tts_voice ? ` · ${esc(m.tts_voice)}` : "") + (m.tts_speed && m.tts_speed !== 1 ? ` · ${m.tts_speed}×` : "")],
   ])}</dl>` : none("This run was recorded without a config event."));
 
   // An older running server sends names only. Show those until it restarts.
@@ -462,7 +930,7 @@ function render(s) {
         <td class="mono dim" title="${esc(args)}">${esc(args)}</td><td title="${esc(result)}">${t.state === "running" ? none("running") : t.state === "unfinished" ? none("no result before the run ended") : esc(result)}</td><td class="r num">${ms(t.ms)}</td></tr>`;
     }).join("") : `<tr><td colspan="5" class="dim">No tool calls yet.</td></tr>`), "toolbox");
 
-  const kinds = { person: "Person", model: "GPT-Live", backend: "Backend", tool: "Tool", agent: "Agent", session: "Session", raw: "Server", error: "Error", other: "Other" };
+  const kinds = { person: "Person", model: "Live model", backend: "Backend", tool: "Tool", agent: "Agent", session: "Session", raw: "Server", error: "Error", other: "Other" };
   put("stream", s.stream.map((e) => {
     const text = e.kind === "person" || e.kind === "model" ? e.text : maskRunIds(e.text);
     return `<div class="${e.kind}"><span class="t">${e.t.toFixed(1)}</span><span class="k"><span class="dot" style="--c:${
@@ -473,14 +941,15 @@ function render(s) {
   put("rate", c.per_minute != null ? `${money(c.per_minute)} per minute` : "");
   put("cost", `<div id="total" title="Live plus backend">${money(c.total)}</div>
     <div class="split" role="img" aria-label="Live ${share(c.live)}, backend ${share(c.backend)}">${
-      c.total > 0 ? `<b style="flex:${Math.max(1, c.live / c.total * 1000)};background:var(--model)" title="GPT-Live ${money(c.live)}, ${share(c.live)}"></b>` +
+      c.total > 0 ? `<b style="flex:${Math.max(1, c.live / c.total * 1000)};background:var(--model)" title="Live model ${money(c.live)}, ${share(c.live)}"></b>` +
         (c.backend ? `<b style="flex:${Math.max(1, c.backend / c.total * 1000)};background:var(--backend)" title="Backend ${money(c.backend)}, ${share(c.backend)}"></b>` : "") : `<b style="flex:1;background:var(--grid)"></b>`}</div>
-    <div class="billing ${c.billing || "none"}" title="GPT-Live bills by the minute: $${(c.active_rate ?? 0.07).toFixed(2)} active with video, $${(c.standby_rate ?? 0.02).toFixed(2)} in standby">${
-      c.billing === "standby" ? `<span class="dot" style="--c:var(--person)"></span>Billing now: standby, $${c.standby_rate.toFixed(2)} a minute`
+    <div class="billing ${c.local_loop ? "none" : (c.billing || "none")}" title="${c.local_loop ? "Local loop: live audio costs nothing" : `Live model bills by the minute: $${(c.active_rate ?? 0.07).toFixed(2)} active with video, $${(c.standby_rate ?? 0.02).toFixed(2)} in standby`}">${
+      c.local_loop ? `<span class="dot" style="--c:var(--good)"></span>Local loop: live audio is free`
+      : c.billing === "standby" ? `<span class="dot" style="--c:var(--person)"></span>Billing now: standby, $${c.standby_rate.toFixed(2)} a minute`
       : c.billing === "active" ? `<span class="dot" style="--c:var(--model)"></span>Billing now: active audio + video, $${c.active_rate.toFixed(2)} a minute`
       : c.billing === undefined ? "" : "Not billing: the session has ended"}</div>
     <div class="legend num">
-      <span><span class="dot" style="--c:var(--model)"></span>GPT-Live, ${clock(c.seconds)} billed</span><span class="r">${money(c.live)}</span><span class="r dim">${share(c.live)}</span>
+      <span><span class="dot" style="--c:var(--model)"></span>Live model, ${clock(c.seconds)} billed</span><span class="r">${money(c.live)}</span><span class="r dim">${share(c.live)}</span>
       <span class="dim" style="padding-left:18px">active ${clock(c.active_seconds ?? c.seconds)} at $${(c.active_rate ?? 0.07).toFixed(2)}/min</span><span class="r dim">${money(c.audio + c.video)}</span><span></span>
       <span class="dim" style="padding-left:18px" title="${c.standby_after ? `Standby starts after ${c.standby_after} quiet seconds` : "Standby is off for this session. Start it with --standby"}">standby ${clock(c.paused_seconds ?? 0)} at $${(c.standby_rate ?? 0.02).toFixed(2)}/min${c.standby_after ? "" : " (off)"}</span><span class="r dim">${money(c.standby)}</span><span></span>
       <span><span class="dot" style="--c:var(--backend)"></span>Backend, ${int(b.responses)} responses</span><span class="r">${b.priced ? money(c.backend) : none("price unknown")}</span><span class="r dim">${share(c.backend)}</span>
@@ -510,18 +979,533 @@ function render(s) {
       <td class="r"><i class="mark ${cls}">${mark}</i>${esc(a.status || "unknown")}</td></tr>` +
       (a.voice && (detail || a.cost != null) ? `<tr title="${esc(where)}"><td class="dim" style="border:0;padding-top:0">${esc(detail)}</td>
       <td class="r dim num" style="border:0;padding-top:0">${a.cost != null ? money(a.cost) : ""}</td></tr>` : "");
-  }).join("") : `<tr><td colspan="2" class="dim" style="border:0">No agents yet.</td></tr>`));
+  }).join("") : `<tr><td colspan="2" class="dim" style="border:0">No agents yet.</td></tr>`), "agents");
 }
 
 let source, want = new URLSearchParams(location.search).get("run") || "latest", latest = null;
 function connect() {
   if (source) source.close();
   source = new EventSource("/stream?run=" + encodeURIComponent(want));
-  source.onmessage = (e) => { latest = JSON.parse(e.data); $("link").className = "dim"; $("link").title = "Connected to the dashboard server"; render(latest); };
+  source.onmessage = (e) => { latest = JSON.parse(e.data); $("link").className = ""; $("link").title = "Connected to the dashboard server"; render(latest); };
   source.onerror = () => { $("link").className = "off"; $("link").title = "Dashboard server not reachable. Retrying."; };
 }
 $("runs").onchange = (e) => { want = e.target.value; shown.runs = null; e.target.blur(); connect(); };
 addEventListener("resize", () => { if (latest && latest.run) { shown.lanes = null; render(latest); } });
+
+// ---- Control panel: OmniRoute models, voice, shared settings, session lifecycle, ask ----
+let serverState = null, liveState = null, models = [], modelsLoaded = false;
+let modelsVersion = 0, modelsBusy = false, lastOmniOk = null;
+let sessionView = null, stateBusy = false, stateQueued = false;
+let omniView = { checked: false, ok: false, count: 0, error: "", base_url: "" };
+let ttsAvailable = {}, voicesLoadedFor = null, voicesLoading = false, voicesRequest = 0, voices = [];
+const dirty = new Set();
+const OPTION_CACHE = new Map();
+const TTS_ENGINE_NAMES = { chatterbox: "Chatterbox Turbo", kokoro: "Kokoro", piper: "Piper", sapi: "SAPI" };
+
+function setMsg(id, text, cls) {
+  const el = $(id);
+  el.textContent = text || "";
+  el.className = "status msg" + (cls ? " " + cls : "");
+}
+function isLiveNow() {
+  return Boolean((sessionView && sessionView.running) || liveState === "live" || liveState === "standby");
+}
+function renderTtsAvail() {
+  const ready = ["chatterbox", "kokoro", "piper", "sapi"].filter((name) => ttsAvailable[name]).map((name) => TTS_ENGINE_NAMES[name]);
+  $("ttsAvail").textContent = ready.length ? "Ready: " + ready.join(" · ") : "No local speech engine ready";
+}
+function updateSpeedLabel() {
+  const value = Number($("ttsSpeedInput").value);
+  $("ttsSpeedValue").textContent = (Number.isFinite(value) ? value : 1).toFixed(2) + "×";
+}
+function renderOmni() {
+  const dot = $("omniDot"), text = $("omniText");
+  if (!omniView.checked) {
+    dot.style.setProperty("--c", "var(--muted)");
+    text.textContent = "OmniRoute: checking…";
+    text.title = "";
+  } else if (omniView.ok) {
+    dot.style.setProperty("--c", "var(--good)");
+    text.textContent = `OmniRoute: ${int(omniView.count)} models`;
+    text.title = omniView.base_url || "";
+  } else {
+    dot.style.setProperty("--c", "var(--critical)");
+    text.textContent = "OmniRoute: offline" + (omniView.error ? ` — ${omniView.error}` : "");
+    text.title = omniView.base_url || "";
+  }
+}
+function modelGroup(m) {
+  const id = String(m.id || ""), provider = String(m.provider || "").toLowerCase(), low = id.toLowerCase();
+  if (m.free && m.auto) return "routers";
+  if (m.free) return "free";
+  if (provider === "ollama" || low.includes("ollama")) return "local";
+  return "all";
+}
+const MODEL_GROUPS = [["routers", "Free routers"], ["free", "Free models"], ["local", "Local Ollama"], ["all", "All models"]];
+function modelOptions(current) {
+  const key = modelsVersion + "|" + (current || "");
+  if (OPTION_CACHE.has(key)) return OPTION_CACHE.get(key);
+  const buckets = { routers: [], free: [], local: [], all: [] };
+  for (const m of models) buckets[modelGroup(m)].push(m);
+  // The rest is capped so the page stays quick; the selected id is always offered.
+  const rest = buckets.all.slice(0, 400);
+  const shown = new Set([...buckets.routers, ...buckets.free, ...buckets.local, ...rest].map((m) => String(m.id)));
+  if (current && !shown.has(current)) rest.push({ id: current });
+  let html = "";
+  for (const [bucket, label] of MODEL_GROUPS) {
+    const items = bucket === "all" ? rest : buckets[bucket];
+    if (!items.length) continue;
+    const total = bucket === "all" && buckets.all.length > 400 ? `first 400 of ${int(buckets.all.length)}` : int(items.length);
+    html += `<optgroup label="${esc(`${label} (${total})`)}">` +
+      items.map((m) => `<option value="${esc(m.id)}">${esc(m.id)}</option>`).join("") + "</optgroup>";
+  }
+  if (OPTION_CACHE.size > 40) OPTION_CACHE.clear();
+  OPTION_CACHE.set(key, html);
+  return html;
+}
+function fillModelSelect(sel, current) {
+  if (document.activeElement === sel) return; // the user has the list open
+  const html = modelOptions(current);
+  if (sel.dataset.html !== html) {
+    sel.innerHTML = html;
+    sel.dataset.html = html;
+  }
+  if (current && sel.value !== current) {
+    if (![...sel.options].some((o) => o.value === current)) {
+      sel.innerHTML = html;
+      sel.dataset.html = html;
+    }
+    sel.value = current;
+  }
+}
+
+// ---- voice picker ----
+function selectVoice(value) {
+  const sel = $("ttsVoiceSelect");
+  const target = String(value ?? "");
+  if (![...sel.options].some((o) => o.value === target)) {
+    const group = document.createElement("optgroup");
+    group.label = "Custom";
+    const opt = document.createElement("option");
+    opt.value = target;
+    opt.textContent = target || "Engine default";
+    group.appendChild(opt);
+    sel.appendChild(group);
+  }
+  sel.value = target;
+}
+function fillVoiceSelect(wanted, fallbackFirst) {
+  const sel = $("ttsVoiceSelect");
+  const groups = new Map();
+  for (const voice of voices) {
+    const group = voice.group || "Voices";
+    if (!groups.has(group)) groups.set(group, []);
+    groups.get(group).push(voice);
+  }
+  let html = "";
+  for (const [group, list] of groups) {
+    html += `<optgroup label="${esc(group)}">` +
+      list.map((v) => `<option value="${esc(v.id)}">${esc(v.label)}</option>`).join("") + "</optgroup>";
+  }
+  sel.innerHTML = html || `<option value="">Engine default</option>`;
+  const values = [...sel.options].map((o) => o.value);
+  let target = String(wanted ?? "");
+  if (!values.includes(target)) {
+    if (target && !fallbackFirst) {
+      const custom = document.createElement("optgroup");
+      custom.label = "Custom";
+      const option = document.createElement("option");
+      option.value = target;
+      option.textContent = target;
+      custom.appendChild(option);
+      sel.appendChild(custom);
+    } else {
+      target = values[0] ?? "";
+    }
+  }
+  selectVoice(target);
+}
+async function loadVoices(engine, wanted, fallbackFirst) {
+  const request = ++voicesRequest;
+  voicesLoading = true;
+  try {
+    const response = await fetch("/api/tts/voices?engine=" + encodeURIComponent(engine));
+    const data = await response.json();
+    if (request !== voicesRequest) return null;
+    if (!data.ok) throw new Error(data.error || "Could not load voices.");
+    voices = Array.isArray(data.voices) ? data.voices : [];
+    voicesLoadedFor = engine;
+    fillVoiceSelect(wanted, fallbackFirst);
+    return voices;
+  } catch (err) {
+    if (request === voicesRequest) setMsg("ttsMsg", "Could not load voices: " + (err.message || err), "bad");
+    return null;
+  } finally {
+    if (request === voicesRequest) voicesLoading = false;
+  }
+}
+async function onEngineChange() {
+  const engine = $("ttsEngineInput").value;
+  dirty.delete("tts_engine");
+  const list = await loadVoices(engine, null, false);
+  if (!list) return;
+  const ids = [...$("ttsVoiceSelect").options].map((o) => o.value);
+  const previous = serverState && serverState.settings ? (serverState.settings.tts_voice ?? "") : "";
+  const preferred = engine === "kokoro" ? "af_heart" : "";
+  const target = ids.includes(preferred) ? preferred : (ids.includes(previous) ? previous : (ids[0] ?? ""));
+  selectVoice(target);
+  const ok = await saveSettings({ tts_engine: engine, tts_voice: target }, "ttsMsg");
+  if (ok) { dirty.delete("tts_engine"); dirty.delete("tts_voice"); }
+}
+async function previewVoice() {
+  const button = $("ttsPreviewBtn"), audio = $("ttsAudio");
+  const engine = $("ttsEngineInput").value, voice = $("ttsVoiceSelect").value, speed = Number($("ttsSpeedInput").value) || 1;
+  const cold = engine === "chatterbox" || (engine === "auto" && ttsAvailable.chatterbox);
+  button.disabled = true;
+  setMsg("ttsMsg", "Synthesizing" + (cold ? " — first Chatterbox load can take ~25 s" : "") + "…", "");
+  try {
+    const response = await fetch("/api/tts/preview", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ engine, voice, speed }),
+    });
+    const data = await response.json();
+    if (!data.ok) { setMsg("ttsMsg", data.error || "Preview failed.", "bad"); return; }
+    audio.src = data.url;
+    audio.hidden = false;
+    const label = [data.engine, data.voice && data.voice !== "default" ? data.voice : "built-in"].filter(Boolean).join(" · ");
+    const audioSecs = data.duration != null ? ` · ${Number(data.duration).toFixed(1)} s audio` : "";
+    const gen = data.gen_seconds != null ? ` · ${Number(data.gen_seconds).toFixed(1)} s synth` : "";
+    const fallback = data.fallback_from ? ` (${data.fallback_from} failed; fell back)` : "";
+    setMsg("ttsMsg", `Preview ready: ${label}${audioSecs}${gen}${fallback}`, "fine");
+    try { await audio.play(); } catch (err) { /* press play in the player */ }
+  } catch (err) {
+    setMsg("ttsMsg", "Dashboard unreachable", "bad");
+  } finally {
+    button.disabled = false;
+  }
+}
+async function uploadVoice() {
+  const input = $("voiceUploadInput");
+  const file = input.files && input.files[0];
+  if (!file) return;
+  const clean = (file.name.replace(/\.wav$/i, "").replace(/[^A-Za-z0-9 _.-]+/g, "-").replace(/^[^A-Za-z0-9]+/, "").slice(0, 49)) || "voice";
+  if (file.size > 25 * 1024 * 1024) { setMsg("ttsMsg", "Voice file must be 25 MB or smaller.", "bad"); input.value = ""; return; }
+  setMsg("ttsMsg", "Uploading " + file.name + "…", "");
+  try {
+    const response = await fetch("/api/voices?name=" + encodeURIComponent(clean), {
+      method: "POST",
+      headers: { "Content-Type": "audio/wav" },
+      body: await file.arrayBuffer(),
+    });
+    const data = await response.json();
+    if (!data.ok) { setMsg("ttsMsg", data.error || "Upload failed.", "bad"); return; }
+    const currentEngine = $("ttsEngineInput").value;
+    const targetEngine = ["kokoro", "sapi", "piper"].includes(currentEngine) ? "chatterbox" : currentEngine;
+    $("ttsEngineInput").value = targetEngine;
+    await loadVoices(targetEngine, data.voice.id, false);
+    selectVoice(data.voice.id);
+    const ok = await saveSettings({ tts_engine: targetEngine, tts_voice: data.voice.id }, "ttsMsg");
+    if (ok) {
+      dirty.delete("tts_engine");
+      dirty.delete("tts_voice");
+      setMsg("ttsMsg", `Voice “${data.voice.label}” ready (${Number(data.voice.duration).toFixed(1)} s). Preview it or use it next turn.`, "fine");
+    }
+  } catch (err) {
+    setMsg("ttsMsg", "Upload failed: " + (err.message || err), "bad");
+  } finally {
+    input.value = "";
+  }
+}
+
+function syncSettings(settings, force) {
+  const put = (id, value, key) => {
+    const el = $(id);
+    if (!force && (document.activeElement === el || dirty.has(key))) return;
+    if (el.type === "checkbox") { el.checked = Boolean(value); return; }
+    const text = value == null ? "" : String(value);
+    if (el.value !== text) el.value = text;
+  };
+  put("liveModelInput", settings.live_model, "live_model");
+  put("backendModelInput", settings.backend_model, "backend_model");
+  put("agentModelInput", settings.agent_model, "agent_model");
+  put("targetInput", settings.target, "target");
+  put("minutesInput", settings.minutes, "minutes");
+  put("voiceInput", settings.voice, "voice");
+  const mode = $("agentModeInput");
+  if (settings.agent_mode && (force || document.activeElement !== mode)) mode.value = settings.agent_mode;
+  fillModelSelect($("liveModel"), dirty.has("live_model") ? $("liveModelInput").value.trim() : settings.live_model);
+  fillModelSelect($("backendModel"), dirty.has("backend_model") ? $("backendModelInput").value.trim() : settings.backend_model);
+  // Voice and speech settings
+  put("ttsSpeedInput", settings.tts_speed ?? 1, "tts_speed");
+  updateSpeedLabel();
+  const engineSelect = $("ttsEngineInput");
+  if (settings.tts_engine && (force || (document.activeElement !== engineSelect && !dirty.has("tts_engine")))) {
+    if (engineSelect.value !== settings.tts_engine) engineSelect.value = settings.tts_engine;
+  }
+  const engine = settings.tts_engine || "auto";
+  const voiceSelect = $("ttsVoiceSelect");
+  if (voicesLoadedFor !== engine) {
+    if (!voicesLoading) loadVoices(engine, settings.tts_voice ?? "", true);
+  } else if (!dirty.has("tts_voice") && document.activeElement !== voiceSelect) {
+    selectVoice(settings.tts_voice ?? "");
+  }
+}
+function renderSession(s) {
+  const box = $("sessionInfo");
+  if (s.running) {
+    box.innerHTML = `<span class="dot" style="--c:var(--good)"></span>Running` +
+      (s.pid != null ? ` · pid ${esc(s.pid)}` : "") + (s.run_id ? ` · ${esc(sessionLabel(s.run_id))}` : "");
+  } else if (s.pid != null) {
+    const code = s.exit_code == null ? "" : ` (exit code ${esc(s.exit_code)})`;
+    box.innerHTML = `<span class="dot" style="--c:${s.exit_code ? "var(--critical)" : "var(--muted)"}"></span>Stopped${code}` +
+      (s.run_id ? ` · ${esc(sessionLabel(s.run_id))}` : "");
+  } else {
+    box.innerHTML = `<span class="dim">No dashboard session running</span>`;
+  }
+  box.title = maskRunIds(s.message || "");
+  $("startBtn").disabled = Boolean(s.running);
+  $("logBtn").hidden = !(s.pid != null || s.message);
+  if (!s.running && s.pid != null && s.message) setMsg("sessionMsg", maskRunIds(s.message), s.exit_code ? "bad" : "");
+}
+function applyState(st) {
+  serverState = st;
+  syncSettings(st.settings || {});
+  const omni = st.omni || {};
+  omniView = { checked: true, ok: Boolean(omni.ok), count: omni.model_count || 0, error: omni.error || "", base_url: omni.base_url || "" };
+  renderOmni();
+  if (omni.ok && (!modelsLoaded || lastOmniOk === false) && !modelsBusy) fetchModels(false, true);
+  lastOmniOk = Boolean(omni.ok);
+  const ff = st.freefall || {};
+  $("freefallNote").textContent = ff.present ? "Freefall: installed" : "Freefall: not found";
+  ttsAvailable = (st.tts && st.tts.available) || {};
+  renderTtsAvail();
+  sessionView = st.session || {};
+  renderSession(sessionView);
+}
+async function pollState() {
+  if (stateBusy) { stateQueued = true; return; }
+  stateBusy = true;
+  try {
+    const response = await fetch("/api/state");
+    const st = await response.json();
+    if (st && st.ok) applyState(st);
+  } catch (err) {
+    omniView = { ...omniView, checked: true, ok: false, error: "dashboard unreachable" };
+    renderOmni();
+  } finally {
+    stateBusy = false;
+    if (stateQueued) { stateQueued = false; pollState(); }
+  }
+}
+async function fetchModels(refresh, quiet) {
+  if (modelsBusy) return;
+  modelsBusy = true;
+  if (refresh) {
+    $("refreshModels").disabled = true;
+    if (!quiet) $("omniText").textContent = "OmniRoute: refreshing…";
+    else $("omniText").textContent = "OmniRoute: checking…";
+  }
+  try {
+    const response = await fetch("/api/models" + (refresh ? "?refresh=1" : ""));
+    const data = await response.json();
+    const next = Array.isArray(data.models) ? data.models : [];
+    const before = models.map((m) => m.id).join("\n"), after = next.map((m) => m.id).join("\n");
+    if (before !== after) modelsVersion++;
+    models = next;
+    modelsLoaded = true;
+    omniView = data.ok
+      ? { checked: true, ok: true, count: next.length, error: "", base_url: data.base_url || "" }
+      : { checked: true, ok: false, count: next.length, error: data.error || "offline", base_url: data.base_url || (serverState && serverState.omni ? serverState.omni.base_url : "") };
+    renderOmni();
+    if (serverState && serverState.settings) syncSettings(serverState.settings);
+  } catch (err) {
+    modelsLoaded = true;
+    omniView = { checked: true, ok: false, count: 0, error: "dashboard unreachable", base_url: "" };
+    renderOmni();
+  } finally {
+    modelsBusy = false;
+    $("refreshModels").disabled = false;
+  }
+}
+async function saveSettings(patch, where) {
+  where = where || "modelMsg";
+  setMsg(where, "Saving…", "");
+  try {
+    const response = await fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch) });
+    const data = await response.json();
+    if (!data.ok) { setMsg(where, data.error || "Could not save settings.", "bad"); return false; }
+    if (data.settings) {
+      if (!serverState) serverState = { ok: true };
+      serverState.settings = data.settings;
+      syncSettings(data.settings);
+    }
+    setMsg(where, "Saved" + (isLiveNow() ? " — applies next turn" : ""), "fine");
+    pollState();
+    return true;
+  } catch (err) {
+    setMsg(where, "Dashboard unreachable", "bad");
+    return false;
+  }
+}
+async function saveField(key, field, value, where) {
+  const ok = await saveSettings({ [field]: value }, where || "modelMsg");
+  if (ok) {
+    dirty.delete(key);
+    if (serverState && serverState.settings) syncSettings(serverState.settings);
+  }
+  return ok;
+}
+async function startSession() {
+  const target = $("targetInput").value.trim();
+  const minutes = Number($("minutesInput").value);
+  if (!target) { setMsg("sessionMsg", "Target cannot be empty.", "bad"); return; }
+  if (!Number.isFinite(minutes) || minutes < 1 || minutes > 120) { setMsg("sessionMsg", "Minutes must be 1 to 120.", "bad"); return; }
+  const body = {
+    live_model: $("liveModelInput").value.trim(),
+    backend_model: $("backendModelInput").value.trim(),
+    agent_model: $("agentModelInput").value.trim(),
+    target, minutes, voice: $("voiceInput").checked, agent_mode: $("agentModeInput").value,
+    tts_engine: $("ttsEngineInput").value,
+    tts_voice: $("ttsVoiceSelect").value,
+    tts_speed: Number($("ttsSpeedInput").value) || 1,
+  };
+  setMsg("sessionMsg", "Starting…", "");
+  $("startBtn").disabled = true;
+  try {
+    const response = await fetch("/api/session/start", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const data = await response.json();
+    if (!data.ok) {
+      setMsg("sessionMsg", data.error || "Could not start the session.", "bad");
+      pollState();
+      return;
+    }
+    for (const key of ["live_model", "backend_model", "agent_model", "target", "minutes", "voice", "agent_mode", "tts_engine", "tts_voice", "tts_speed"]) dirty.delete(key);
+    setMsg("sessionMsg", `Started pid ${data.pid}` + (data.run_id ? ` · ${sessionLabel(data.run_id)}` : ""), "fine");
+    if (want !== "latest") { want = "latest"; shown.runs = null; connect(); }
+    pollState();
+  } catch (err) {
+    setMsg("sessionMsg", "Dashboard unreachable", "bad");
+    $("startBtn").disabled = false;
+  }
+}
+async function stopSession() {
+  setMsg("sessionMsg", "Stopping…", "");
+  try {
+    const response = await fetch("/api/session/stop", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    const data = await response.json();
+    if (!data.ok) setMsg("sessionMsg", data.error || "Could not stop the session.", "bad");
+    else setMsg("sessionMsg", data.message || (data.stopped ? "Stop sent." : "Nothing to stop."), data.stopped ? "fine" : "");
+    pollState();
+  } catch (err) {
+    setMsg("sessionMsg", "Dashboard unreachable", "bad");
+  }
+}
+async function sendAsk(text, clearInput) {
+  const value = String(text ?? "").trim();
+  if (!value) { setMsg("askMsg", "Type a message first.", "bad"); return false; }
+  if (value.length > 1000) { setMsg("askMsg", "Keep it to 1000 characters.", "bad"); return false; }
+  const body = { text: value };
+  if (want !== "latest") body.run = want;
+  setMsg("askMsg", "Sending…", "");
+  try {
+    const response = await fetch("/api/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const data = await response.json();
+    if (!data.ok) { setMsg("askMsg", data.error || "Could not send.", "bad"); return false; }
+    setMsg("askMsg", "Sent to " + sessionLabel(data.run), "fine");
+    if (clearInput) $("askInput").value = "";
+    return true;
+  } catch (err) {
+    setMsg("askMsg", "Dashboard unreachable", "bad");
+    return false;
+  }
+}
+function onEnterBlur(el) {
+  el.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); el.blur(); } });
+}
+function wireModel(selectId, inputId, field) {
+  const sel = $(selectId), input = $(inputId);
+  sel.addEventListener("change", () => {
+    if (!sel.value) return;
+    input.value = sel.value;
+    dirty.delete(field);
+    saveField(field, field, sel.value);
+  });
+  input.addEventListener("input", () => dirty.add(field));
+  input.addEventListener("change", () => {
+    const value = input.value.trim();
+    if (input.value !== value) input.value = value;
+    if (!value) { setMsg("modelMsg", field + " cannot be empty.", "bad"); return; }
+    saveField(field, field, value);
+  });
+  onEnterBlur(input);
+}
+function wireSessionField(id, key, field, where, transform) {
+  const el = $(id);
+  el.addEventListener("input", () => { if (!dirty.has(key)) dirty.add(key); });
+  el.addEventListener("change", () => {
+    let value = transform ? transform(el.value) : el.value;
+    if (typeof value === "string" && el.value !== value) el.value = value;
+    saveField(key, field, value, where);
+  });
+  onEnterBlur(el);
+}
+function initControl() {
+  wireModel("liveModel", "liveModelInput", "live_model");
+  wireModel("backendModel", "backendModelInput", "backend_model");
+  wireSessionField("agentModelInput", "agent_model", "agent_model", "modelMsg", (v) => v.trim());
+  wireSessionField("targetInput", "target", "target", "sessionMsg", (v) => v.trim());
+  const minutes = $("minutesInput");
+  minutes.addEventListener("input", () => dirty.add("minutes"));
+  minutes.addEventListener("change", () => {
+    const value = Number(minutes.value);
+    if (!Number.isFinite(value)) { setMsg("sessionMsg", "Minutes must be a number from 1 to 120.", "bad"); return; }
+    saveField("minutes", "minutes", value, "sessionMsg");
+  });
+  $("voiceInput").addEventListener("change", () => saveField("voice", "voice", $("voiceInput").checked, "sessionMsg"));
+  $("agentModeInput").addEventListener("change", () => saveField("agent_mode", "agent_mode", $("agentModeInput").value, "sessionMsg"));
+  // Voice picker wiring
+  $("ttsEngineInput").addEventListener("change", onEngineChange);
+  $("ttsVoiceSelect").addEventListener("change", () => {
+    dirty.delete("tts_voice");
+    saveField("tts_voice", "tts_voice", $("ttsVoiceSelect").value, "ttsMsg");
+  });
+  const speed = $("ttsSpeedInput");
+  speed.addEventListener("input", () => { dirty.add("tts_speed"); updateSpeedLabel(); });
+  speed.addEventListener("change", async () => {
+    const value = Math.min(2, Math.max(0.5, Number(speed.value) || 1));
+    const ok = await saveField("tts_speed", "tts_speed", value, "ttsMsg");
+    if (ok) dirty.delete("tts_speed");
+  });
+  $("ttsPreviewBtn").onclick = previewVoice;
+  $("voiceUploadInput").addEventListener("change", uploadVoice);
+  $("refreshModels").onclick = () => fetchModels(true);
+  $("startBtn").onclick = startSession;
+  $("stopBtn").onclick = stopSession;
+  $("askBtn").onclick = () => sendAsk($("askInput").value, true);
+  $("askInput").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); sendAsk($("askInput").value, true); } });
+  for (const button of document.querySelectorAll("[data-ask]")) {
+    button.addEventListener("click", () => sendAsk(button.dataset.ask, false));
+  }
+  $("logBtn").onclick = async () => {
+    const pre = $("logTail");
+    if (!pre.hidden) { pre.hidden = true; $("logBtn").textContent = "View log tail"; return; }
+    try {
+      const response = await fetch("/api/session/log");
+      const data = await response.json();
+      if (!data.ok) { setMsg("sessionMsg", data.error || "No log yet.", "bad"); return; }
+      pre.textContent = data.text || "(the log is empty)";
+      pre.hidden = false;
+      $("logBtn").textContent = "Hide log tail";
+      pre.scrollTop = pre.scrollHeight;
+    } catch (err) {
+      setMsg("sessionMsg", "Dashboard unreachable", "bad");
+    }
+  };
+}
+initControl();
+pollState();
+setInterval(pollState, 3000);
 connect();
 </script>
 </body>

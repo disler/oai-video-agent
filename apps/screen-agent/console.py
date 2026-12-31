@@ -36,12 +36,38 @@ COLORS = {
 }
 
 
+def _make_utf8(stream):
+    """Use UTF-8 on streams that default to a legacy code page.
+
+    A redirected Windows stdout defaults to the ANSI code page (cp1252, cp1251,
+    ...). Symbols the console prints, such as the arrow in "live model → ..."
+    and the ellipsis in a cut sentence, are not representable there. Prefer
+    UTF-8, and let ``say`` fall back to ASCII when a stream cannot be changed.
+    """
+    try:
+        encoding = (getattr(stream, "encoding", "") or "").replace("-", "").lower()
+        if encoding != "utf8":
+            stream.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, OSError, ValueError):
+        pass
+
+
+_make_utf8(sys.stdout)
+_make_utf8(sys.stderr)
+
+
 def say(*parts, **options):
     """Print to the terminal. A full or closed terminal must never stop the session."""
     try:
         print(*parts, flush=True, **options)
     except (BlockingIOError, BrokenPipeError):
         pass
+    except UnicodeEncodeError:
+        try:
+            text = " ".join(str(part) for part in parts)
+            print(text.encode("ascii", "replace").decode("ascii"), flush=True)
+        except (BlockingIOError, BrokenPipeError):
+            pass
 
 
 def stamp(seconds):

@@ -17,6 +17,8 @@ Model release from OpenAI: [Introducing GPT-Live-1.2 with full-duplex video](htt
 
 GPT-Live hears you and sees your screen over WebRTC, but it cannot call your tools. It has exactly one function, `delegate`, which hands the request to a backend model. This app gives that backend model tools that start, steer, read and stop real agents in [herdr](https://herdr.dev) panes, then feeds each result back into the voice session so GPT-Live says it out loud. **You talk, the agents work, and the voice tells you when they are done.**
 
+> **Windows + free OmniRoute models (this branch):** `feat/windows-free-models` adds a Windows 10/11 path that needs no OpenAI or ElevenLabs key. A local loop (`local_live.py`) drives one OpenAI-compatible [OmniRoute](https://github.com/omniroute/omniroute) model for vision, chat and tool calls; speech uses local neural TTS — **Chatterbox Turbo** on the GPU (default), **Kokoro-82M** on CPU (54 voices) or Windows SAPI — with Whisper STT; agents run in `pi` mode with a bundled Windows `steer` helper; and a redesigned, production dashboard with a Desktop shortcut and app icon is the control surface for models, voice, sessions and typed questions. A **remote voice console** (`/remote`) with token auth lets you talk to it from a MacBook Air or phone over Tailscale Serve or Cloudflare Tunnel — microphone captured in the browser, transcribed and spoken on the PC, replies played on your device. The upstream WebRTC GPT-Live path stays in the tree for macOS. See [docs/windows-and-free-models.md](docs/windows-and-free-models.md), [docs/tts-engines.md](docs/tts-engines.md), [docs/remote-access.md](docs/remote-access.md) and [docs/upstream-workflow.md](docs/upstream-workflow.md).
+
 ---
 
 ## Install
@@ -41,6 +43,27 @@ just check                           # offline tests, no paid calls
 ```
 
 In macOS System Settings, Privacy & Security, grant the terminal app you use Screen Recording access for capture, Microphone for live and talk, and Accessibility for the automated demo and for agents that click and type. Restart the terminal if macOS asks. Use headphones: the app has no echo cancellation, so on open speakers the model hears its own voice.
+
+### Windows quick start (free OmniRoute models)
+
+This branch also runs on Windows 10/11 without an OpenAI or ElevenLabs key. Prerequisites: [`uv`](https://docs.astral.sh/uv/), [`just`](https://just.systems) 1.60+, [`pi`](https://github.com/earendil-works/pi) on `PATH`, and [OmniRoute](https://github.com/omniroute/omniroute) listening on `http://127.0.0.1:20128` with free models. Optional: `openai-whisper` in the agent venv for microphone input; an NVIDIA GPU for Chatterbox Turbo (Kokoro and Windows SAPI work on CPU).
+
+```powershell
+copy .env.example .env           # keys come from the environment; keep model vars commented out
+just install                     # uv sync --locked into apps/screen-agent/.venv
+just speech setup                # Kokoro files + Chatterbox Turbo venv (~3 GB; --cpu without NVIDIA)
+just check                       # offline tests for the agent and the dashboard
+just dash shortcut               # create the Desktop icon "GPT-Live Screen Agent" (icon.ico + pythonw launcher)
+just dash                        # or click the Desktop icon: app window at http://127.0.0.1:8765/
+```
+
+<img src="docs/images/dashboard.png" alt="GPT-Live Screen Agent dashboard with sidebar, Command deck (models and voice controls) and timeline" width="100%">
+
+The Desktop shortcut opens the server hidden if needed and shows the dashboard in a chromeless Edge/Chrome app window. Use the **Command deck** to pick models, choose the voice engine (Auto / Chatterbox Turbo / Kokoro / Piper / SAPI), pick or upload a voice, adjust speed, preview it, start/stop a session and ask questions.
+
+**From a MacBook Air or phone** (including when the PC is reached through RustDesk, which does not pass your microphone): the PC exposes the dashboard over private HTTPS with Tailscale Serve (`tailscale serve --bg 8765` → `https://tba-server.tail8ac87b.ts.net`), protected by a token (`just remote token`). A native macOS app is installed on the MacBook Desktop as **GPT-Live.app** (`macos/GPTLive.swift`, `macos/README.md`): double-click it to open the remote voice console in a dark 520×900 window, allow the microphone once, press **Start session**, and tap the orb to talk — the browser/app records your microphone locally, the PC converts and transcribes it with local Whisper, asks the live session, and the reply audio plays on your device. A second native app, **GPT-Live Overlay.app** (`macos/GPTLiveOverlay.swift`), sits on the Mac at login as a compact black-and-orange galaxy orb: hover reveals a dropdown chevron on the right and a mute/listen mic toggle on the left; the orb-themed panel has timestamped chat, Clear chat, settings and controls; auto-listen detects speech hands-free (optional wake word such as “hey live”), replies stream into a bubble that auto-hides a couple of seconds after the speech ends, an orange/cyan equalizer ring shows mic input vs. TTS output, and the orb can be dragged anywhere. On the PC, all child processes run windowless (`CREATE_NO_WINDOW`), the live session is persisted/adopted across dashboard reloads (no duplicate terminal windows), and warm faster-whisper on the RTX 3090 (large-v3-turbo, float16) transcribes a 7.9 s clip in ~0.19 s STT / ~0.30 s including ffmpeg conversion. `just remote status` prints the URLs/token, and `just dash autostart` makes the PC start the dashboard hidden at Windows logon (Startup shortcut `GPT-Live Dashboard`), so after a reboot both ends come back with one click. The full dashboard is available at `/` over the same URL. See [docs/remote-access.md](docs/remote-access.md).
+
+From a terminal, `just agent live display 20 pi --fps 1` is the voice loop (OmniRoute local loop; options go after target, minutes and agent mode) and `just agent watch display` is typed-only. Settings live in `apps/screen-agent/.data/settings.json` and are shared by the agent and the dashboard; `LIVE_MODEL`, `BACKEND_MODEL`, `AGENT_MODEL`, `OMNIROUTE_BASE_URL`, `TTS_ENGINE`, `TTS_VOICE` and `TTS_SPEED` override them when set. See [docs/windows-and-free-models.md](docs/windows-and-free-models.md) for architecture and Windows notes, [docs/tts-engines.md](docs/tts-engines.md) for local TTS research, benchmarks, voices and setup, [docs/remote-access.md](docs/remote-access.md) for remote use, and [docs/upstream-workflow.md](docs/upstream-workflow.md) for keeping the branch rebased.
 
 ---
 
@@ -71,12 +94,13 @@ One session is one WebRTC call to GPT-Live 1.2: screen frames and your microphon
 | Component | What it does | Where it lives |
 |---|---|---|
 | Session | WebRTC call, server events, recording, tool dispatch | `apps/screen-agent/live.py` |
+| Local loop (this branch) | One OpenAI-compatible OmniRoute model for vision, chat and tools; local TTS (Chatterbox Turbo / Kokoro / Piper / SAPI) and Whisper STT | `apps/screen-agent/local_live.py`, `local_speech.py`, `tts_worker.py`, `tts_cli.py`, `settings.py` |
 | Media | Screen frames (2 a second, 720p) and audio tracks | `apps/screen-agent/media.py` |
 | CLI | Commands, options, typed questions, the Calculator demo | `apps/screen-agent/agent.py` |
 | Terminal output | One aligned line per event | `apps/screen-agent/console.py` |
 | Agent modes | Agent tools over herdr's socket, or over pi RPC | `apps/screen-agent/herdr_mode.py`, `pi_mode.py` |
-| Prompts | GPT-Live, backend and pi operator instructions | `prompt_engineering/` |
-| Dashboard | Display-only view of a running or recorded session | `apps/dashboard/` |
+| Prompts | GPT-Live, backend, local-loop and pi operator instructions | `prompt_engineering/` |
+| Dashboard | Redesigned viewer and control surface for models, voice, sessions and questions, with desktop launcher, app icon and shortcut | `apps/dashboard/` |
 
 ```text
 You -> GPT-Live --delegate--> gpt-6.3-astra --create_agent--> live.py --socket--> herdr pane: pi --steer--> this Mac
@@ -141,6 +165,8 @@ just check                                       # offline tests for the agent a
 ```
 
 `--fps 1` sends one screen frame a second instead of two. `--standby 0` keeps GPT-Live active instead of pausing after 30 quiet seconds. For another window, pass an id from `just agent windows` in place of `display` or `calculator`. During a typed session, `/explain`, `/changes`, `/next`, `/status`, `/agents`, `/help` and `/quit` work. Every mode saves the model's audio to `narration.wav` in `apps/screen-agent/.data/runs/<timestamp>/`.
+
+On Windows this branch uses the free local OmniRoute loop by default, `pi` agents (`--agents pi`), `display` as the target, and local speech; `herdr`, the Swift helpers and the Calculator demo are macOS-only. The local loop writes the same `events.jsonl` and saves spoken replies as `speech-N.wav` in the run folder.
 
 ---
 
@@ -241,20 +267,28 @@ Each agent is one `pi --mode rpc` process started by this app with the operator 
 - **G2** Each agent writes `agents/<name>/events.jsonl` in the session folder. With no project folder it works in `agents/<name>/work`.
 - **G3** Eight agents at once. Agents stop when the live session ends, so pass more minutes for longer work. Dialogs from pi extensions are declined, because nobody is at the agent's terminal.
 
-Verified on 20 Dec 2026 through voice in run `20261220-195120`: a 65 second call, about $0.45 in backend tokens, $0.08 for Live and $0.02 for pi. In both modes agents operate the screen with the [`steer` skill](.claude/skills/steer/SKILL.md), which drives the Swift CLI in [`apps/steer`](apps/steer/README.md).
+Verified on 20 Dec 2026 through voice in run `20261220-195120`: a 65 second call, about $0.45 in backend tokens, $0.08 for Live and $0.02 for pi. In both modes agents operate the screen with the [`steer` skill](.claude/skills/steer/SKILL.md), which drives the Swift CLI in [`apps/steer`](apps/steer/README.md) on macOS and [`steer_windows.py`](apps/steer/README-windows.md) on Windows.
+
+In the local loop on Windows, pi agents inherit the session's model through `PI_AGENT_MODEL`/`PI_AGENT_PROVIDER` unless `agent_model` is set, and `STEER_CLI` points at `steer_windows.py` automatically. See [docs/windows-and-free-models.md](docs/windows-and-free-models.md).
 
 ---
 
 ## Dashboard
 
 <p align="center">
-  <img src="images/05_dashboard.webp" alt="The display-only dashboard: timeline of who is active, event stream, response times, cost split between GPT-Live and the backend, and agents" width="780">
+  <img src="images/05_dashboard.webp" alt="The dashboard: timeline of who is active, event stream, response times, cost split between GPT-Live and the backend, and agents" width="780">
 </p>
 
-`just dash` opens a display-only dashboard on the newest run. It reads the same `events.jsonl` the session writes and has no path back into the call, so it cannot break a live session and works the same on a recorded one. It shows who is active over the last 90 seconds, the event stream with what the backend wrote and asked for, response times, the cost split between GPT-Live and the backend with the rate billed right now, the reasoning model's tokens, every agent, and every tool as a TypeScript definition. See [`apps/dashboard/README.md`](apps/dashboard/README.md).
+`just dash` opens the dashboard on the newest run in a chromeless Edge/Chrome app window (falling back to the default browser). It reads the same `events.jsonl` the session writes, so it works the same on a live session and on a recorded one. It shows who is active over the last 90 seconds, the event stream with what the backend wrote and asked for, response times, the cost split between GPT-Live and the backend with the rate billed right now, the reasoning model's tokens, every agent, and every tool as a TypeScript definition.
+
+On this branch the dashboard was redesigned as a responsive production console (inspired by Skydive and Freefall): a dark sidebar navigates every panel, a sticky top bar shows an animated state orb, clock and actor lamps, and the **Command deck** switches models and settings, tune the voice engine/voice/speed (with inline preview and reference-WAV upload), starts and stops a session, and asks typed questions through `<run>/control.jsonl`; local-loop runs are priced at $0 and `reply`/config events record the TTS engine and voice. A desktop launcher (`apps/dashboard/launcher.py`), custom app icon (`icon.svg`/`icon.png`/`icon.ico`) and Windows shortcut ("GPT-Live Screen Agent", created with `just dash shortcut`) make it open like a native app. See [`apps/dashboard/README.md`](apps/dashboard/README.md), [docs/windows-and-free-models.md](docs/windows-and-free-models.md) and [docs/tts-engines.md](docs/tts-engines.md).
 
 ```bash
-just dash                                  # newest run, follows a live session
+just dash                                  # newest run, follows a live session (app window)
+just dash open                             # background server + app window via launcher
+just dash shortcut                         # create the Desktop shortcut and icon (Windows)
+just dash status                           # background server status
+just dash stop                             # stop the background dashboard server
 just dash sample                           # replay the bundled herdr run
 just dash replay 20261221-085858 4         # replay a recorded run at 4x
 ```
@@ -339,35 +373,46 @@ oai-video-agent/
 ├── just/{agent,dash,mini,speech}/   # recipes per command group
 │
 ├── apps/
-│   ├── screen-agent/                # the GPT-Live session
+│   ├── screen-agent/                # the GPT-Live session and the local OmniRoute loop
 │   │   ├── agent.py                 # CLI, options, typed questions, Calculator demo, reset
 │   │   ├── live.py                  # WebRTC session, events, recording, tool dispatch
+│   │   ├── local_live.py            # this branch: OpenAI-compatible loop over OmniRoute (vision + tools)
+│   │   ├── local_speech.py          # this branch: local TTS engines (Chatterbox/Kokoro/Piper/SAPI) and Whisper STT
+│   │   ├── tts_worker.py            # this branch: persistent Chatterbox Turbo worker (model + voice conditionals)
+│   │   ├── tts_cli.py               # this branch: speech doctor/voices/say/bench and preview worker
+│   │   ├── voices/                  # this branch: included Chatterbox reference clips (nova/atlas/emma/echo)
+│   │   ├── settings.py              # this branch: shared settings.json, .env and env overrides
+│   │   ├── screen_windows.py        # this branch: Pillow screen stream on Windows
 │   │   ├── console.py               # one aligned terminal line per event
 │   │   ├── media.py                 # audio and screen tracks
 │   │   ├── agents.py                # shared helpers, mode loader, agent limit
-│   │   ├── herdr_mode.py            # herdr socket client and the seven agent tools (default)
-│   │   ├── pi_mode.py               # pi agents over RPC and the six agent tools
+│   │   ├── herdr_mode.py            # herdr socket client and the seven agent tools (default on macOS)
+│   │   ├── pi_mode.py               # pi agents over RPC and the six agent tools (default on Windows)
 │   │   ├── calculator.swift         # window listing and restricted key events
 │   │   ├── screen.swift             # one ScreenCaptureKit stream of the display or a window
 │   │   ├── problem.py               # expression parser and prediction check
 │   │   ├── review.py                # offline transcript replay
-│   │   ├── transcribe.py            # ElevenLabs speech to text
-│   │   ├── speak.py                 # ElevenLabs text to speech
+│   │   ├── transcribe.py            # ElevenLabs speech to text, local Whisper fallback
+│   │   ├── speak.py                 # ElevenLabs text to speech, local TTS fallback
 │   │   └── tests/                   # offline checks, fake_herdr.py and fake_pi.py stand-ins
-│   ├── dashboard/                   # display-only dashboard: server.py, fold.py, index.html
-│   └── steer/                       # Swift CLI that pi agents use to see, click and type
+│   ├── dashboard/                   # redesigned viewer/control surface: server.py, fold.py, index.html, remote.html, remote.py, launcher.py, icon.*
+│   └── steer/                       # Swift CLI (macOS) and steer_windows.py (Windows) for pi agents
+│
+├── scripts/                         # this branch: setup_speech.py (local TTS), create-shortcut.ps1 (Desktop icon), install-autostart.ps1 (logon start)
+├── macos/                           # this branch: native GPT-Live.app + GPT-Live Overlay.app sources (Swift/WKWebView), plists, build/login scripts, icon.png
 │
 ├── prompt_engineering/
-│   ├── live-agent/                  # GPT-Live and backend model prompts
+│   ├── live-agent/                  # GPT-Live, backend and local-loop model prompts
 │   └── pi-operator/                 # appended to every pi agent
 │
+├── docs/                            # this branch: Windows/free-model guide, TTS engines, remote access, upstream workflow, alternatives review
 ├── app_docs/
 │   └── architecture/                # looping architecture SVG and its builder
 │
 ├── images/                          # README images, numbered for narrative order
 └── .claude/
     ├── commands/                    # /prime and /install
-    └── skills/steer/                # how pi agents operate the Mac
+    └── skills/steer/                # how pi agents operate the computer (macOS and Windows)
 ```
 
 ---

@@ -704,5 +704,98 @@ class FoldRuleTests(unittest.TestCase):
         self.assertTrue(brief("x" * 500, 20).endswith("…"))
 
 
+class LocalLoopTests(unittest.TestCase):
+    """The Windows fork's free local loop: GPT-Live costs nothing, backends can be free."""
+
+    def run_events(self, *events):
+        return fold([{"t": t, "event": name, **fields} for t, name, fields in events])
+
+    def test_local_loop_bills_no_live_cost_and_a_free_backend_costs_zero(self):
+        events = self.run_events(
+            (
+                0,
+                "config",
+                {
+                    "local_loop": True,
+                    "provider": "omniroute",
+                    "live_model": "auto/best-free",
+                    "backend_model": "auto/best-free",
+                    "delegation": "local",
+                    "agent_mode": "pi",
+                    "target": "display",
+                    "voice": True,
+                },
+            ),
+            (1, "session.started", {"model": "auto/best-free"}),
+            (
+                11,
+                "session.usage.updated",
+                {
+                    "usage": {
+                        "active_seconds": 10,
+                        "paused_seconds": 0,
+                        "seconds": 10,
+                    }
+                },
+            ),
+            (12, "stats", {"frames": 24, "samples": 0}),
+            (14, "response.completed", {"usage": usage(1000, out=100)}),
+        )
+        live = events.snapshot(20)
+        cost = live["cost"]
+        self.assertTrue(cost["local_loop"])
+        self.assertEqual((cost["live"], cost["audio"], cost["video"], cost["standby"]), (0, 0, 0, 0))
+        self.assertIsNone(cost["billing"])  # no GPT-Live billing while it runs
+        self.assertEqual(cost["active_rate"], 0)
+        self.assertEqual(cost["backend"], 0)
+        self.assertEqual(cost["total"], 0)
+        self.assertTrue(live["backend"]["priced"])
+        self.assertEqual(live["session"]["frames"], 24)
+        self.assertTrue(live["session"]["local_loop"])
+        self.assertEqual(live["session"]["provider"], "omniroute")
+        self.assertTrue(live["modes"]["local_loop"])
+
+        events.add(
+            {
+                "t": 16,
+                "event": "session.closed",
+                "usage": {"active_seconds": 15, "paused_seconds": 0, "seconds": 15},
+            }
+        )
+        closed = events.snapshot(30)
+        cost = closed["cost"]
+        self.assertEqual(cost["live"], 0)
+        self.assertEqual(cost["seconds"], 15)
+        self.assertEqual(cost["total"], 0)
+        self.assertIsNone(cost["billing"])
+
+    def test_free_backend_models_are_priced_at_zero_without_local_loop(self):
+        for model in ("vendor/model:free", "auto/best-free", "auto/coding:free"):
+            with self.subTest(model=model):
+                state = self.run_events(
+                    (0, "config", {"backend_model": model}),
+                    (1, "session.started", {"model": "gpt-live"}),
+                    (2, "response.completed", {"usage": usage(1000, out=100)}),
+                ).snapshot(61)
+                self.assertFalse(state["cost"]["local_loop"])
+                self.assertTrue(state["backend"]["priced"])
+                self.assertEqual(state["cost"]["backend"], 0)
+                self.assertEqual(state["backend"]["last"]["cost"], 0)
+                self.assertAlmostEqual(state["cost"]["live"], 0.07, places=3)
+                self.assertAlmostEqual(
+                    state["cost"]["total"], state["cost"]["live"], places=4
+                )
+                self.assertEqual(state["cost"]["billing"], "active")
+
+    def test_unknown_expensive_model_is_still_unpriced(self):
+        state = self.run_events(
+            (0, "config", {"backend_model": "vendor/expensive"}),
+            (1, "session.started", {"model": "gpt-live"}),
+            (2, "response.completed", {"usage": usage(1000, out=100)}),
+        ).snapshot(61)
+        self.assertFalse(state["backend"]["priced"])
+        self.assertIsNone(state["cost"]["backend"])
+
+
 if __name__ == "__main__":
     unittest.main()

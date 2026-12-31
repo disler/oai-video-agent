@@ -1,6 +1,8 @@
 .env
 .venv/
+.tts-venv/
 .data/
+macos/config.json
 .build/
 __pycache__/
 node_modules/

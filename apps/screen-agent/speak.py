@@ -4,13 +4,26 @@ from pathlib import Path
 
 import httpx
 
+from local_speech import synthesize
+
 VOICE = "56bWURjYFHyYyVf490Dp"
 
 
 def speak(text: str, output: Path):
+    """Write speech to ``output``.
+
+    Uses ElevenLabs when ELEVENLABS_API_KEY is set. Otherwise falls back to the
+    free local synthesizer (Windows SAPI, macOS say, or espeak-ng). SAPI writes
+    WAV, so a local request for another extension is written next to it as .wav.
+    """
     key = os.getenv("ELEVENLABS_API_KEY")
+    output = Path(output)
     if not key:
-        raise SystemExit("ElevenLabs key missing")
+        if output.suffix.lower() != ".wav":
+            output = output.with_suffix(".wav")
+        synthesize(text, output)
+        print(output)
+        return
     voice = os.getenv("ELEVENLABS_VOICE_ID") or VOICE
     response = httpx.post(
         f"https://api.elevenlabs.io/v1/text-to-speech/{voice}",

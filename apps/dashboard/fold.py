@@ -26,6 +26,20 @@ PRICES = {
     },
     "gpt-6-luna": {"input": 0.10, "cached": 0.01, "cache_write": 0.125, "output": 0.50},
 }
+# Free models through OmniRoute: anything tagged ":free" or routed by "auto/".
+FREE_PRICE = {"input": 0.0, "cached": 0.0, "cache_write": 0.0, "output": 0.0}
+
+
+def price_for(model):
+    """Dollars per 1M tokens for a backend model. None means price unknown."""
+    if not isinstance(model, str) or not model:
+        return None
+    if model in PRICES:
+        return PRICES[model]
+    name = model.lower()
+    if ":free" in name or name.startswith("auto/"):
+        return FREE_PRICE
+    return None
 
 DONE = ("response.completed", "response.done")
 SPEAKING = 2.0  # seconds a speaker counts as speaking after a transcript delta
@@ -493,8 +507,8 @@ class Fold:
         self.tokens["reasoning"] += (usage.get("output_tokens_details") or {}).get(
             "reasoning_tokens"
         ) or 0
-        price = PRICES.get(self.backend_model())
-        cost = response_cost(usage, price) if price else None
+        price = price_for(self.backend_model())
+        cost = response_cost(usage, price) if price is not None else None
         if cost is not None:
             self.backend_cost += cost
         self.last_response = {
@@ -665,10 +679,21 @@ class Fold:
             else self.state(lost)
         )
 
+        local_loop = bool(config.get("local_loop"))
         live = self.live_cost(end)
+        if local_loop:
+            # The local free loop bills nothing for GPT-Live; only the backend counts.
+            live = {
+                "audio": 0.0,
+                "video": 0.0,
+                "standby": 0.0,
+                "seconds": live["seconds"],
+                "active_seconds": live["active_seconds"],
+                "paused_seconds": live["paused_seconds"],
+            }
         live_total = live["audio"] + live["video"] + live["standby"]
         model_name = self.backend_model()
-        priced = model_name in PRICES
+        priced = price_for(model_name) is not None
         backend_total = self.backend_cost if priced else None
         total = live_total + (backend_total or 0)
         minutes = live["seconds"] / 60
@@ -700,6 +725,8 @@ class Fold:
             "session": {
                 "state": self.state(lost),
                 "live_model": self.live_model,
+                "local_loop": local_loop,
+                "provider": config.get("provider"),
                 "clock": round(end, 1),
                 "wall": config.get("wall"),
                 "frames": self.frames,
@@ -721,11 +748,23 @@ class Fold:
                 if config["voice"]
                 else "typed",
                 "target": config.get("target"),
+                "provider": config.get("provider"),
+                "local_loop": local_loop,
+                "tts_engine": config.get("tts_engine"),
+                "tts_voice": config.get("tts_voice"),
+                "tts_speed": config.get("tts_speed"),
                 "tools": config.get("tools") or [],
                 "definitions": definitions(config),
                 "has_config": any(
                     key in config
-                    for key in ("agent_mode", "delegation", "voice", "target")
+                    for key in (
+                        "agent_mode",
+                        "delegation",
+                        "voice",
+                        "target",
+                        "provider",
+                        "local_loop",
+                    )
                 ),
             },
             "activity": {
@@ -783,11 +822,13 @@ class Fold:
                 "standby": round(live["standby"], 4),
                 "active_seconds": live["active_seconds"],
                 "paused_seconds": live["paused_seconds"],
-                "active_rate": ACTIVE_RATE,
-                "standby_rate": LIVE_RATES["standby"],
-                # What is being billed right now: active, standby, or nothing once it ended.
+                "local_loop": local_loop,
+                "active_rate": 0 if local_loop else ACTIVE_RATE,
+                "standby_rate": 0 if local_loop else LIVE_RATES["standby"],
+                # What is being billed right now: active, standby, or nothing once it
+                # ended or when GPT-Live runs through the free local loop.
                 "billing": None
-                if not running
+                if local_loop or not running
                 else "standby"
                 if self.standby
                 else "active",
