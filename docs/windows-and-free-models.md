@@ -127,10 +127,12 @@ One turn (`LocalLive._answer`, `apps/screen-agent/local_live.py`):
 - [OmniRoute](https://github.com/omniroute/omniroute) running locally on
   `127.0.0.1:20128` with free models available
 - Optional: `openai-whisper` (`pip install openai-whisper`) for speech input;
-  for much lower latency also install `faster-whisper` in the agent venv:
-  `uv pip install --python apps\screen-agent\.venv\Scripts\python.exe faster-whisper`
-  (on this PC it is installed; warm transcription ~0.6 s vs ~4.3 s with the CLI
-  loading the model per call). Windows SAPI text-to-speech is part of Windows,
+  for much lower latency and better accuracy install `faster-whisper` in the
+  agent venv, plus the NVIDIA CUDA 12 libraries when a GPU is available:
+  `uv pip install --python apps\screen-agent\.venv\Scripts\python.exe faster-whisper nvidia-cublas-cu12 nvidia-cudnn-cu12`
+  (on this PC it is installed; auto mode uses `large-v3-turbo` float16 on the
+  RTX 3090 and `small` int8 on CPU-only machines; warm STT is ~0.19 s for a 7.9 s
+  clip vs ~4.3 s with the CLI loading `base` per call). Windows SAPI text-to-speech is part of Windows,
   and neural voices (Chatterbox Turbo, Kokoro) are installed by `just speech setup`
 - Optional for Chatterbox Turbo: an NVIDIA GPU with a recent driver (tested on
   an RTX 3090; CPU works but is slower). Kokoro runs on CPU.
@@ -275,7 +277,10 @@ started afterwards — existing agents keep the model they were started with.
 | `GPT_LIVE_NO_PREWARM` | unset | Set to `1` to skip starting/preloading the persistent speech worker when the dashboard server boots |
 | `LOCAL_MAX_TOOL_ROUNDS` | `6` | Tool-call rounds per question |
 | `LOCAL_MAX_TOKENS` | `1600` | `max_tokens` sent to the model |
-| `WHISPER_MODEL` | `base` | `tiny` / `base` / `small` (downloaded on first use) |
+| `WHISPER_MODEL` | auto: `large-v3-turbo` on CUDA, `small` on CPU | Explicit faster-whisper model (`tiny` / `base` / `small` / `medium` / `large-v3-turbo`, downloaded on first use); CLI fallback defaults to `base` |
+| `WHISPER_DEVICE` | `auto` | `auto` (CUDA when available, else CPU), `cuda`, or `cpu` |
+| `WHISPER_COMPUTE_TYPE` | `float16` then `int8_float16` on CUDA; `int8` on CPU | Override CTranslate2 compute type |
+| `WHISPER_LANGUAGE` | `en` | Whisper language code for faster-whisper |
 | `SAPI_VOICE` | system default | SAPI voice name, e.g. `Microsoft Zira Desktop` |
 | `SAPI_RATE` | `1` | SAPI rate, −10..10 |
 | `MIC_THRESHOLD` | `350` | RMS threshold for microphone speech detection |
@@ -399,13 +404,29 @@ in [`docs/tts-engines.md`](tts-engines.md); this is the short version.
 **Speech to text** (`local_speech.transcribe_file`):
 
 - Uses `faster_whisper` when importable in the agent venv, otherwise the local
-  `whisper` CLI (`pip install openai-whisper`; `WHISPER_MODEL` defaults to
+  `whisper` CLI (`pip install openai-whisper`; CLI fallback model defaults to
   `base`, models are cached). The faster path reads 16 kHz PCM samples directly
   from the WAV with `wave`/`numpy` to avoid a PyAV API mismatch with the
   version pinned for WebRTC, keeps the model loaded in `tts_cli.py serve`
   (used by `/api/remote/voice` and `/api/remote/transcribe`), and falls back
   to the CLI if the optional package or model is unavailable. `just speech stt`
   (`transcribe.py`) falls back to the same local path without an ElevenLabs key.
+- **Accuracy defaults:** with CUDA available (and `nvidia-cublas-cu12` /
+  `nvidia-cudnn-cu12` installed in the venv; the pip `nvidia/*/bin` DLL folders
+  are added to the process DLL search path automatically) auto mode loads
+  **`large-v3-turbo` float16** (`int8_float16` fallback); CPU-only machines use
+  **`small` int8**. `WHISPER_MODEL` overrides this and `WHISPER_DEVICE=cpu`
+  forces CPU. Decoding uses `language="en"`, `beam_size=5`, `best_of=5`,
+  `vad_filter=True`, `condition_on_previous_text=False` and
+  `without_timestamps=True` (Silero VAD is kept so silence does not turn into
+  "Thank you." hallucinations). Server-side ffmpeg conversion adds `-vn` and a
+  `highpass=f=80` mic-rumble filter before resampling to 16 kHz mono. On this
+  PC (`large-v3-turbo`/CUDA): model load ~2.7-3.3 s once in the prewarmed
+  worker, warm STT **0.19 s** (0.30 s total with ffmpeg) for a 7.88 s clip,
+  first inference ~0.90 s. On clean Chatterbox TTS clips a 8-reply evaluation
+  had 4.0% WER (12/297 words) vs 5.7% for `base` CPU, at ~0.4 s vs ~0.7 s per
+  reply. `transcriber_status()` / `tts_cli.py serve` `warm` report the loaded
+  model, device and compute type.
 - `Microphone` captures 16 kHz mono int16 in 100 ms blocks with `sounddevice`,
   computes RMS, keeps a short pre-roll, starts an utterance after two loud
   blocks above `MIC_THRESHOLD` and ends it after ~0.8 s of silence. Completed
@@ -543,8 +564,8 @@ top bar below 1080 px; no horizontal page overflow at phone widths.
 When the PC is reached through RustDesk (which does not carry the MacBook's microphone), use the browser on the MacBook/phone through an HTTPS tunnel — Tailscale Serve (recommended) or Cloudflare Tunnel. The server still binds `127.0.0.1:8765`; it exposes:
 
 - `/remote` (`remote.html`): mobile-first voice console — Start/Stop session, big push-to-talk orb (MediaRecorder captures the local mic), live transcript + reply bubbles, automatic Web Audio playback of `speech-N.wav` plus Replay. `POST /api/remote/voice` converts with ffmpeg, transcribes with local Whisper via `tts_cli.py serve`, and appends a `control.jsonl` ask with `"from":"remote"`. `GET /api/remote/replies` + `GET /api/audio` deliver reply text (with wall-clock `at` timestamps) and WAVs. The full dashboard (`/`) also works remotely for models, voice, previews and all panels.
-- `/overlay` (`overlay.html`): compact Skydive-style widget loaded by `GPT-Live Overlay.app`. Starts as a 100×100 transparent window showing only a 64 px black-and-orange animated galaxy orb; hover reveals the dropdown chevron on the right and a mute/listen mic toggle on the left (toggles/persists Auto listen, releases/restarts the mic, stays visible while muted). The chevron opens a **380 px orb-themed panel** (warm black glass, ember glow, faint stardust, orange accents, single-row footer) with timestamped chat, ask input, **Auto listen** and **Wake word** settings, trigger phrase, Start/Stop, **Clear**, Dashboard link, reload/hide. **Clear** empties the conversation and skips old replies using `/api/remote/replies`'s `total` count so polling does not restore them. A Canvas equalizer ring shows orange input bars and cyan TTS-output bars plus an animated dashed border. Auto listen uses Web Audio VAD ticking every 50 ms (550 ms silence end); auto-listen utterances are transcribed locally via `POST /api/remote/transcribe` (no ask), optionally wake-word filtered, then checked against zero-turn local commands (mute/unmute, clear chat, close popup, hide overlay, stop talking, stop session) before sending to `/api/ask` with `"from":"remote"`. While the model streams, its partial text appears live in the popup with status **Streaming** (from `/api/remote/replies` `partial`). Replies stream into a bubble (36 ticks × 10 ms ≈ 0.36 s max) and auto-hide 2.8 s after text+audio finish; the popup has a small × close icon, and errors/offline/locked notices and the wake-word hint auto-hide after 5 s (mic error popups show Allow microphone/Mic settings for 5 s while background 3.5 s retries stay silent); reply polling while awaiting is 100 ms. Remote questions (`from:"remote"` from `/api/remote/voice` or overlay `/api/ask`) are synthesized and logged as `reply` immediately but `local_live._say` skips `play_fn` on the PC, so only the Mac/remote client speaks (no PC+Mac double audio); local dashboard questions still play on the PC. Drag from the orb/bubble/panel background; position is saved. Microphone errors show **Allow microphone** and **Mic settings** buttons and retry every 3.5 s.
-- **Silent Windows + no duplicates:** all dashboard and screen-agent console children use `CREATE_NO_WINDOW` (session, ffmpeg, SAPI PowerShell, tts worker, screen helper, pi agents, Whisper fallback, taskkill, Tailscale checks), so voice reactions never pop up terminal windows. `SessionManager` persists the live session pid/run in `.data/session.json` and adopts it after an in-place reload/restart, returning 409 on a duplicate start instead of spawning another `agent.py live`. Optional `faster-whisper` installed in the agent venv keeps Whisper warm in the preview/STT worker: measured ~0.62 s warm transcription vs ~4.3 s with the CLI loading `base` each call.
+- `/overlay` (`overlay.html`): compact Skydive-style widget loaded by `GPT-Live Overlay.app`. Starts as a 100×100 transparent window showing only a 64 px black-and-orange animated galaxy orb; hover reveals the dropdown chevron on the right and a mute/listen mic toggle on the left (toggles/persists Auto listen, releases/restarts the mic, stays visible while muted). The chevron opens a **380 px orb-themed panel** (warm black glass, ember glow, faint stardust, orange accents, single-row footer) with timestamped chat, ask input, **Auto listen** and **Wake word** settings, trigger phrase, Start/Stop, **Clear**, Dashboard link, reload/hide. **Clear** empties the conversation and skips old replies using `/api/remote/replies`'s `total` count so polling does not restore them. A Canvas equalizer ring shows orange input bars and cyan TTS-output bars plus an animated dashed border. Auto listen uses Web Audio VAD ticking every 50 ms and starts recording on the first loud tick so the first word is not clipped, ending after 750 ms of silence (was 550 ms); recordings request 128 kbps audio. Auto-listen utterances are transcribed locally via `POST /api/remote/transcribe` (no ask), optionally wake-word filtered, then checked against zero-turn local commands (mute/unmute, clear chat, close popup, hide overlay, stop talking, stop session) before sending to `/api/ask` with `"from":"remote"`. While the model streams, its partial text appears live in the popup with status **Streaming** (from `/api/remote/replies` `partial`). Replies stream into a bubble (36 ticks × 10 ms ≈ 0.36 s max) and auto-hide 2.8 s after text+audio finish; the popup has a small × close icon, and errors/offline/locked notices and the wake-word hint auto-hide after 5 s (mic error popups show Allow microphone/Mic settings for 5 s while background 3.5 s retries stay silent); reply polling while awaiting is 100 ms. Remote questions (`from:"remote"` from `/api/remote/voice` or overlay `/api/ask`) are synthesized and logged as `reply` immediately but `local_live._say` skips `play_fn` on the PC, so only the Mac/remote client speaks (no PC+Mac double audio); local dashboard questions still play on the PC. Drag from the orb/bubble/panel background; position is saved. Microphone errors show **Allow microphone** and **Mic settings** buttons and retry every 3.5 s.
+- **Silent Windows + no duplicates:** all dashboard and screen-agent console children use `CREATE_NO_WINDOW` (session, ffmpeg, SAPI PowerShell, tts worker, screen helper, pi agents, Whisper fallback, taskkill, Tailscale checks), so voice reactions never pop up terminal windows. `SessionManager` persists the live session pid/run in `.data/session.json` and adopts it after an in-place reload/restart, returning 409 on a duplicate start instead of spawning another `agent.py live`. `faster-whisper` installed in the agent venv keeps Whisper warm in the preview/STT worker and auto-selects `large-v3-turbo` float16 on CUDA (`small` int8 on CPU): measured 0.19 s warm STT / 0.30 s total including ffmpeg for a 7.88 s clip vs ~4.3 s with the CLI loading `base` each call.
 - **Token auth** (`DASHBOARD_TOKEN` or `.data/dashboard-token.txt` from `just remote token`): when set, all pages (`/`, `/remote`, `/overlay`) and `/api/*` routes require the token (Unlock page, HttpOnly `gpt_live_token` cookie, Bearer/header/`?token=` accepted); `GET /api/health` stays open for the launcher. `just remote rotate` invalidates old cookies; delete the token file to disable login for local-only use.
 - **Commands:** `just remote token|rotate|status|url` (status detects Tailscale and prints Serve/Cloudflare commands and shareable URLs).
 - **Network:** Tailscale Serve is enabled and active on this PC (`tailscale serve --bg 8765` → `https://tba-server.tail8ac87b.ts.net` → `127.0.0.1:8765`), and a dashboard token is configured in `.data/dashboard-token.txt`. Alternative: `cloudflared tunnel --url http://127.0.0.1:8765`. Full guide: [`docs/remote-access.md`](remote-access.md).
@@ -721,7 +742,7 @@ used), `speech-N.wav`, `voice-*.wav`, and `agents/<name>/` for pi agents.
 ## 11. Tests
 
 ```powershell
-# screen-agent: 183 tests, 47 skipped on Windows (herdr sockets, POSIX pty)
+# screen-agent: 186 tests, 47 skipped on Windows (herdr sockets, POSIX pty)
 cd apps\screen-agent
 uv run --locked python -m unittest discover -s tests -v
 
@@ -864,7 +885,24 @@ just check
     was pipelined (prompt→model 4.1 s, reply with 10.5 s of Chatterbox audio
     logged 5.4 s after model completion). First `/api/remote/transcribe` after
     server start with prewarm was 0.90 s (STT 0.78 s) versus 2.15 s cold;
-    warm ~0.62–0.72 s.
+    warm ~0.62-0.72 s.
+  - STT accuracy upgrade (2026-12-30/31): `local_speech` now auto-selects
+    `large-v3-turbo` float16 on CUDA (with pip `nvidia-cublas-cu12` /
+    `nvidia-cudnn-cu12` DLLs auto-registered) and `small` int8 on CPU, with
+    `beam_size=5`, `best_of=5`, `condition_on_previous_text=False`,
+    `without_timestamps=True` and VAD kept on; ffmpeg adds `highpass=f=80` and
+    `-vn`; the overlay starts recording on the first loud tick, ends after
+    750 ms of silence and records at 128 kbps. Verified by `just check`:
+    screen-agent 186 tests (47 skipped), dashboard 126 tests; Playwright overlay
+    mock test passed (auto VAD, wake word, local commands, partial streaming).
+    Live dashboard worker after in-place reload (`tts_cli.py serve` pid 163856):
+    `POST /api/remote/transcribe` with a 7.88 s WAV returned
+    `stt_model=large-v3-turbo`; call 1 total **1.08 s** (STT 0.905 s), warm call
+    2 total **0.30 s** (STT **0.187 s**) including ffmpeg conversion, vs `base`
+    CPU warm ~0.62-0.78 s. `local_speech` direct warm: model load 2.67 s, first
+    call 0.57 s, second 0.19 s. Live PC session restarted on the new code (run
+    `20261230-224237`, pid 166884); Mac overlay relaunched without rebuild
+    (new `partialActive`/`lastUserText` diagnostic fields, Status Live, 100x100).
   - Remote voice end-to-end (run `20261230-171520`, token auth enabled): a
     Kokoro-generated WAV "What is on the screen right now?" posted to
     `/api/remote/voice` → Whisper transcript matched in 4.3 s → `control.jsonl`

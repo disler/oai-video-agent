@@ -124,7 +124,7 @@ git rebase --abort
 ## Testing after an update
 
 ```powershell
-just check        # apps/screen-agent (183 tests, 47 skipped on Windows) + apps/dashboard (126 tests)
+just check        # apps/screen-agent (186 tests, 47 skipped on Windows) + apps/dashboard (126 tests)
 ```
 
 When OmniRoute, `pi` and a local TTS engine are available, also smoke-test the

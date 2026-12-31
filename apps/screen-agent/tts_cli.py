@@ -123,11 +123,13 @@ def cmd_transcribe(args) -> int:
         raise FileNotFoundError(f"Audio file not found: {source}")
     started = time.perf_counter()
     text = local_speech.transcribe_file(source, args.model or None)
+    status = local_speech.transcriber_status()
     payload = {
         "ok": True,
         "path": str(source),
         "text": text,
-        "model": args.model or os.environ.get("WHISPER_MODEL", "base"),
+        "model": status.get("model") or args.model or os.environ.get("WHISPER_MODEL") or "base",
+        "device": status.get("device"),
         "seconds": round(time.perf_counter() - started, 3),
     }
     if args.json:
@@ -241,7 +243,7 @@ def serve() -> int:
     # transcription request is warm instead of paying the model load.
     def _preload_transcriber() -> None:
         try:
-            local_speech.warm_transcriber(os.environ.get("WHISPER_MODEL", "base"))
+            local_speech.warm_transcriber()
         except Exception:
             pass
 
@@ -271,14 +273,17 @@ def serve() -> int:
                 info = local_speech.warmup(request.get("engine"))
                 respond({"ok": True, **info})
             elif command == "warm":
-                model = request.get("model") or os.environ.get("WHISPER_MODEL", "base")
+                model = request.get("model") or os.environ.get("WHISPER_MODEL") or None
                 started = time.perf_counter()
                 warmed = local_speech.warm_transcriber(model)
+                status = local_speech.transcriber_status()
                 respond(
                     {
                         "ok": True,
                         "warmed": bool(warmed),
-                        "model": model,
+                        "model": status.get("model") or model or "",
+                        "device": status.get("device"),
+                        "compute_type": status.get("compute_type"),
                         "seconds": round(time.perf_counter() - started, 3),
                     }
                 )
@@ -286,14 +291,16 @@ def serve() -> int:
                 source = request.get("path")
                 if not isinstance(source, str) or not Path(source).is_file():
                     raise ValueError("path must be an existing audio file")
-                model = request.get("model") or os.environ.get("WHISPER_MODEL", "base")
+                model = request.get("model") or os.environ.get("WHISPER_MODEL") or None
                 started = time.perf_counter()
                 text = local_speech.transcribe_file(Path(source), model)
+                status = local_speech.transcriber_status()
                 respond(
                     {
                         "ok": True,
                         "text": text,
-                        "model": model,
+                        "model": status.get("model") or model or "base",
+                        "device": status.get("device"),
                         "seconds": round(time.perf_counter() - started, 3),
                     }
                 )

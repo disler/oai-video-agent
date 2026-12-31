@@ -23,7 +23,8 @@ the local loop uses free engines that run on this computer:
 
 * Speech to text: the local ``whisper`` CLI with a cached model (tiny/base/small).
   ``faster-whisper`` is used instead when it is importable in the active venv.
-  Both paths are local and free.
+  When CUDA is available it prefers ``large-v3-turbo`` (float16) on the GPU,
+  otherwise ``small`` on CPU. Both paths are local and free.
 
 Everything here is synchronous and called through ``asyncio.to_thread`` by the
 session, except ``warmup()`` which callers run in a background thread so the
@@ -938,16 +939,94 @@ def _faster_whisper_audio(path: Path):
         return None
 
 
+DEFAULT_WHISPER_MODEL_GPU = "large-v3-turbo"
+DEFAULT_WHISPER_MODEL_CPU = "small"
+_CUDA_DLL_HANDLES = []
+_CUDA_DLL_CHECKED = False
+
+
+def _register_cuda_dll_dirs() -> None:
+    """Expose pip-installed NVIDIA cuBLAS/cuDNN DLLs to CTranslate2 on Windows."""
+    global _CUDA_DLL_CHECKED
+    if os.name != "nt" or _CUDA_DLL_CHECKED:
+        return
+    _CUDA_DLL_CHECKED = True
+    try:
+        import sysconfig
+
+        roots = []
+        for key in ("purelib", "platlib"):
+            path = sysconfig.get_paths().get(key)
+            if path:
+                roots.append(Path(path) / "nvidia")
+        roots.append(Path(sys.prefix) / "Lib" / "site-packages" / "nvidia")
+        seen = set()
+        for root in roots:
+            if not root.is_dir():
+                continue
+            for bin_dir in sorted(root.glob("*/bin")):
+                marker = str(bin_dir)
+                if marker in seen or not bin_dir.is_dir():
+                    continue
+                seen.add(marker)
+                try:
+                    _CUDA_DLL_HANDLES.append(os.add_dll_directory(marker))
+                except (AttributeError, OSError):
+                    pass
+                os.environ["PATH"] = marker + os.pathsep + os.environ.get("PATH", "")
+    except Exception:
+        pass
+
+
+def _cuda_device_count() -> int:
+    try:
+        import ctranslate2  # type: ignore
+
+        return int(ctranslate2.get_cuda_device_count())
+    except Exception:
+        return 0
+
+
+def _whisper_attempts(model: str | None = None):
+    """Return ordered (model, device, compute_type) candidates for faster-whisper.
+
+    ``WHISPER_MODEL`` picks an explicit model. Without it, auto mode uses
+    ``large-v3-turbo`` on CUDA (the accuracy and latency sweet spot on a GPU)
+    and ``small`` on CPU-only machines. ``WHISPER_DEVICE=cpu`` skips CUDA and
+    ``WHISPER_COMPUTE_TYPE`` overrides the GPU compute type.
+    """
+    requested = (model or os.environ.get("WHISPER_MODEL") or "").strip()
+    device_pref = (os.environ.get("WHISPER_DEVICE") or "auto").strip().lower()
+    compute_pref = (os.environ.get("WHISPER_COMPUTE_TYPE") or "").strip()
+    attempts = []
+    if device_pref in ("auto", "cuda", "gpu"):
+        _register_cuda_dll_dirs()
+        if _cuda_device_count() > 0:
+            gpu_model = requested or DEFAULT_WHISPER_MODEL_GPU
+            gpu_types = [compute_pref] if compute_pref else ["float16", "int8_float16"]
+            for ctype in gpu_types:
+                attempts.append((gpu_model, "cuda", ctype))
+    cpu_model = requested or DEFAULT_WHISPER_MODEL_CPU
+    cpu_compute = compute_pref if compute_pref in ("int8", "float32", "int8_float32") else "int8"
+    attempts.append((cpu_model, "cpu", cpu_compute))
+    if cpu_model != DEFAULT_WHISPER_MODEL_CPU:
+        attempts.append((DEFAULT_WHISPER_MODEL_CPU, "cpu", "int8"))
+    unique = []
+    for item in attempts:
+        if item not in unique:
+            unique.append(item)
+    return unique
+
+
 def warm_transcriber(model: str | None = None) -> bool:
     """Load the faster-whisper model into this process so the next STT is warm.
 
     Used by the persistent ``tts_cli.py serve`` worker at startup / prewarm so
-    the first voice command does not pay the ~1.5 s model load. Returns False
-    when faster-whisper is unavailable or fails to load (the CLI fallback still
+    the first voice command does not pay the model load. Returns False when
+    faster-whisper is unavailable or fails to load (the CLI fallback still
     works).
     """
-    global _FASTER_MODEL, _FASTER_MODEL_NAME, _FASTER_DISABLED
-    model = model or os.environ.get("WHISPER_MODEL", "base")
+    global _FASTER_MODEL, _FASTER_KEY, _FASTER_INFO, _FASTER_DISABLED
     if _FASTER_DISABLED:
         return False
     try:
@@ -955,15 +1034,42 @@ def warm_transcriber(model: str | None = None) -> bool:
     except ImportError:
         _FASTER_DISABLED = True
         return False
-    try:
-        with _FASTER_LOCK:
-            if _FASTER_MODEL is None or _FASTER_MODEL_NAME != model:
-                _FASTER_MODEL = WhisperModel(model, device="cpu", compute_type="int8")
-                _FASTER_MODEL_NAME = model
-        return True
-    except Exception:
+    attempts = _whisper_attempts(model)
+    with _FASTER_LOCK:
+        for name, device, ctype in attempts:
+            key = (name, device, ctype)
+            if _FASTER_MODEL is not None and _FASTER_KEY == key:
+                return True
+            loaded = None
+            try:
+                loaded = WhisperModel(name, device=device, compute_type=ctype, local_files_only=True)
+            except Exception:
+                # A CPU model that is not cached yet may be downloaded on first
+                # use; GPU candidates stay local-only so a missing cache never
+                # blocks startup on a slow network.
+                if device == "cpu" and os.environ.get("HF_HUB_OFFLINE", "").lower() not in ("1", "true"):
+                    try:
+                        loaded = WhisperModel(name, device=device, compute_type=ctype)
+                    except Exception:
+                        loaded = None
+            if loaded is None:
+                continue
+            _FASTER_MODEL = loaded
+            _FASTER_KEY = key
+            _FASTER_INFO = {"model": name, "device": device, "compute_type": ctype}
+            return True
         _FASTER_DISABLED = True
         return False
+
+
+def transcriber_status() -> dict:
+    """Describe the loaded faster-whisper model for diagnostics."""
+    return {
+        "model": _FASTER_INFO.get("model"),
+        "device": _FASTER_INFO.get("device"),
+        "compute_type": _FASTER_INFO.get("compute_type"),
+        "disabled": bool(_FASTER_DISABLED),
+    }
 
 
 def transcribe_file(path: Path, model: str | None = None) -> str:
@@ -971,7 +1077,6 @@ def transcribe_file(path: Path, model: str | None = None) -> str:
     path = Path(path)
     if not path.is_file():
         raise FileNotFoundError(path)
-    model = model or os.environ.get("WHISPER_MODEL", "base")
     # faster-whisper is optional; it is not in the locked venv but may be installed
     # by a user. It keeps the model loaded in this process, so after the first call
     # a short utterance transcribes in a fraction of a second instead of reloading
@@ -981,12 +1086,22 @@ def transcribe_file(path: Path, model: str | None = None) -> str:
         samples = _faster_whisper_audio(path)
         if samples is not None and warm_transcriber(model):
             try:
-                segments, _info = _FASTER_MODEL.transcribe(samples, language="en", vad_filter=True)
+                segments, _info = _FASTER_MODEL.transcribe(
+                    samples,
+                    language=(os.environ.get("WHISPER_LANGUAGE") or "en").strip() or "en",
+                    task="transcribe",
+                    beam_size=5,
+                    best_of=5,
+                    vad_filter=True,
+                    condition_on_previous_text=False,
+                    without_timestamps=True,
+                )
                 return " ".join(segment.text.strip() for segment in segments).strip()
             except Exception:
                 # Missing model download, a broken optional install, etc.: fall
                 # back to the whisper CLI so voice still works.
                 _FASTER_DISABLED = True
+    cli_model = (model or os.environ.get("WHISPER_MODEL") or "base").strip()
     command = _whisper_command()
     if not command:
         raise RuntimeError(
@@ -1001,7 +1116,7 @@ def transcribe_file(path: Path, model: str | None = None) -> str:
                 *command,
                 str(path),
                 "--model",
-                model,
+                cli_model,
                 "--output_format",
                 "txt",
                 "--output_dir",
@@ -1031,7 +1146,8 @@ def transcribe_file(path: Path, model: str | None = None) -> str:
 
 
 _FASTER_MODEL = None
-_FASTER_MODEL_NAME = None
+_FASTER_KEY = None
+_FASTER_INFO = {}
 _FASTER_DISABLED = False
 _FASTER_LOCK = threading.Lock()
 

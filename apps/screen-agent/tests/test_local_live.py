@@ -11,7 +11,9 @@ import io
 import json
 import os
 import shutil
+import sys
 import tempfile
+import types
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -1064,6 +1066,118 @@ class LocalSpeechTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.folder = Path(temp.name)
+
+    def reset_faster_globals(self):
+        old = (
+            local_speech._FASTER_MODEL,
+            local_speech._FASTER_KEY,
+            local_speech._FASTER_INFO,
+            local_speech._FASTER_DISABLED,
+        )
+
+        def restore():
+            (
+                local_speech._FASTER_MODEL,
+                local_speech._FASTER_KEY,
+                local_speech._FASTER_INFO,
+                local_speech._FASTER_DISABLED,
+            ) = old
+
+        self.addCleanup(restore)
+        local_speech._FASTER_MODEL = None
+        local_speech._FASTER_KEY = None
+        local_speech._FASTER_INFO = {}
+        local_speech._FASTER_DISABLED = False
+
+    def test_transcriber_prefers_gpu_turbo_with_accuracy_options(self):
+        self.reset_faster_globals()
+        loaded = []
+        transcribe_calls = []
+
+        class FakeModel:
+            def __init__(self, name, device="cpu", compute_type="int8", **kwargs):
+                loaded.append((name, device, compute_type, kwargs))
+
+            def transcribe(self, audio, **kwargs):
+                transcribe_calls.append(kwargs)
+                return iter(
+                    [
+                        types.SimpleNamespace(text=" hey live "),
+                        types.SimpleNamespace(text="what is on screen"),
+                    ]
+                ), {}
+
+        local_speech.write_wav(
+            self.folder / "clip.wav", b"\x00\x00" * 16000, rate=16000
+        )
+        env = {"WHISPER_MODEL": "", "WHISPER_DEVICE": "auto", "WHISPER_COMPUTE_TYPE": ""}
+        with patch.dict(sys.modules, {"faster_whisper": types.SimpleNamespace(WhisperModel=FakeModel)}), \
+             patch.dict(os.environ, env), \
+             patch.object(local_speech, "_cuda_device_count", return_value=1), \
+             patch.object(local_speech, "_register_cuda_dll_dirs", return_value=None):
+            text = local_speech.transcribe_file(self.folder / "clip.wav")
+        self.assertEqual(text, "hey live what is on screen")
+        self.assertEqual(loaded[0][:3], ("large-v3-turbo", "cuda", "float16"))
+        self.assertTrue(loaded[0][3].get("local_files_only"))
+        call = transcribe_calls[0]
+        self.assertEqual(call["language"], "en")
+        self.assertTrue(call["vad_filter"])
+        self.assertEqual(call["beam_size"], 5)
+        self.assertFalse(call["condition_on_previous_text"])
+        self.assertTrue(call["without_timestamps"])
+        self.assertEqual(local_speech.transcriber_status()["model"], "large-v3-turbo")
+        self.assertEqual(local_speech.transcriber_status()["device"], "cuda")
+
+    def test_transcriber_falls_back_to_cpu_small_when_cuda_fails(self):
+        self.reset_faster_globals()
+        loaded = []
+
+        class FakeModel:
+            def __init__(self, name, device="cpu", compute_type="int8", **kwargs):
+                loaded.append((name, device, compute_type))
+                if device == "cuda":
+                    raise RuntimeError("Library cublas64_12.dll is not found")
+
+        env = {"WHISPER_MODEL": "", "WHISPER_DEVICE": "auto", "WHISPER_COMPUTE_TYPE": ""}
+        with patch.dict(sys.modules, {"faster_whisper": types.SimpleNamespace(WhisperModel=FakeModel)}), \
+             patch.dict(os.environ, env), \
+             patch.object(local_speech, "_cuda_device_count", return_value=1), \
+             patch.object(local_speech, "_register_cuda_dll_dirs", return_value=None):
+            self.assertTrue(local_speech.warm_transcriber())
+        self.assertEqual(
+            loaded,
+            [
+                ("large-v3-turbo", "cuda", "float16"),
+                ("large-v3-turbo", "cuda", "int8_float16"),
+                ("small", "cpu", "int8"),
+            ],
+        )
+        self.assertEqual(
+            local_speech.transcriber_status(),
+            {"model": "small", "device": "cpu", "compute_type": "int8", "disabled": False},
+        )
+
+    def test_transcriber_uses_cpu_small_without_cuda_and_honors_explicit_model(self):
+        self.reset_faster_globals()
+        loaded = []
+
+        class FakeModel:
+            def __init__(self, name, device="cpu", compute_type="int8", **kwargs):
+                loaded.append((name, device, compute_type))
+
+        env = {"WHISPER_MODEL": "", "WHISPER_DEVICE": "auto", "WHISPER_COMPUTE_TYPE": ""}
+        with patch.dict(sys.modules, {"faster_whisper": types.SimpleNamespace(WhisperModel=FakeModel)}), \
+             patch.dict(os.environ, env), \
+             patch.object(local_speech, "_cuda_device_count", return_value=0):
+            self.assertTrue(local_speech.warm_transcriber())
+            self.assertEqual(loaded, [("small", "cpu", "int8")])
+            self.assertTrue(local_speech.warm_transcriber("base"))
+            self.assertEqual(loaded[-1], ("base", "cpu", "int8"))
+        # WHISPER_DEVICE=cpu skips CUDA even when a GPU is reported.
+        with patch.dict(os.environ, {"WHISPER_DEVICE": "cpu", "WHISPER_MODEL": ""}), \
+             patch.object(local_speech, "_cuda_device_count", return_value=1):
+            attempts = local_speech._whisper_attempts()
+        self.assertTrue(all(device == "cpu" for _, device, _ in attempts))
 
     def test_write_wav_and_duration(self):
         path = self.folder / "a.wav"

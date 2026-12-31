@@ -796,6 +796,9 @@ def convert_to_wav(source, target, timeout=60):
                 "error",
                 "-i",
                 str(source),
+                "-vn",
+                "-af",
+                "highpass=f=80",
                 "-ar",
                 "16000",
                 "-ac",
@@ -1143,7 +1146,7 @@ class TtsPreviewService:
         payload = {
             "cmd": "transcribe",
             "path": str(path),
-            "model": model or os.environ.get("WHISPER_MODEL", "base"),
+            "model": model or os.environ.get("WHISPER_MODEL") or "",
         }
         answer = self.request(
             payload, timeout=float(os.environ.get("TTS_TRANSCRIBE_TIMEOUT", "240"))
@@ -1158,7 +1161,7 @@ class TtsPreviewService:
         """Start the persistent worker and preload faster-whisper before the first voice turn."""
         payload = {
             "cmd": "warm",
-            "model": model or os.environ.get("WHISPER_MODEL", "base"),
+            "model": model or os.environ.get("WHISPER_MODEL") or "",
         }
         try:
             return self.request(payload, timeout=float(os.environ.get("TTS_WARM_TIMEOUT", "180")))

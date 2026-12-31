@@ -458,7 +458,7 @@ const EQ_OUT = new Array(EQ_N).fill(0);
 const TEXT_LINGER_MS = 2800;
 const NOTICE_LINGER_MS = 5000;
 const AUTO_MAX_MS = 20000;
-const AUTO_SILENCE_MS = 550;
+const AUTO_SILENCE_MS = 750;
 const AUTO_MIN_MS = 280;
 
 const post = (message) => {
@@ -1259,7 +1259,9 @@ function vadTick() {
   const rms = readRms();
   if (rms >= threshold) {
     speechRun++;
-    if (speechRun >= 2) {
+    if (speechRun >= 1) {
+      // Start on the first loud tick so the first word is not clipped; short
+      // noise spikes are discarded later by AUTO_MIN_MS.
       speechRun = 0;
       autoStartedAt = nowPerf;
       autoSilenceSince = 0;
@@ -1300,11 +1302,16 @@ async function startRecorder(mode) {
     const mimeType = types.find((type) => type === "" || MediaRecorder.isTypeSupported(type));
     let recorder;
     try {
-      recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      const options = mimeType ? { mimeType, audioBitsPerSecond: 128000 } : { audioBitsPerSecond: 128000 };
+      recorder = new MediaRecorder(stream, options);
     } catch (err) {
-      listenPausedUntil = Date.now() + 3000;
-      setMsg("Could not start recording: " + (err.message || err));
-      return false;
+      try {
+        recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      } catch (inner) {
+        listenPausedUntil = Date.now() + 3000;
+        setMsg("Could not start recording: " + (inner.message || inner));
+        return false;
+      }
     }
     recChunks = [];
     recMode = mode;

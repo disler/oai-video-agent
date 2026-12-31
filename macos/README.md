@@ -69,8 +69,9 @@ with a borderless transparent `NSPanel` that loads `/overlay` from the PC in a
   bridged to Swift via `webkit.messageHandlers.overlay` (`resize`, `drag`,
   `dragEnd`, `hide`, `openMicSettings`).
 - **Auto listen + optional wake word:** the page uses Web Audio VAD (50 ms
-  ticks, 550 ms silence end) to detect speech automatically, or requires a
-  trigger phrase (default “hey live”) by transcribing locally via
+  ticks, starts on the first loud tick so the first word is not clipped, 750 ms
+  silence end, 128 kbps recording) to detect speech automatically, or requires a
+  trigger phrase (default "hey live") by transcribing locally via
   `/api/remote/transcribe` before asking `/api/ask` with `"from":"remote"`.
   Listening pauses while thinking/speaking; toggling Auto listen off or using
   the left mute toggle releases the mic. Remote questions skip PC playback
