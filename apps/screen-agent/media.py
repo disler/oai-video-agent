@@ -145,7 +145,10 @@ class Feed:
         try:
             # Its own session/process group, so Control-C reaches this app and not the helper.
             options = (
-                {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}
+                {
+                    "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                    | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                }
                 if os.name == "nt"
                 else {"start_new_session": True}
             )

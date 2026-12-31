@@ -57,21 +57,28 @@ with a borderless transparent `NSPanel` that loads `/overlay` from the PC in a
 - **Orb only at rest:** the panel starts as a 100×100 window showing a 64 px
   animated black-and-orange galaxy orb (deep nebula, twin rotating swirls,
   accretion ring, twinkling stars/dust, glowing core and spark, mouse parallax).
-- **Hover → chevron → panel:** hovering the orb reveals the dropdown button;
-  clicking opens the chat/settings panel. Tap the orb to push-to-talk or drag the
-  orb, bubble, or panel background anywhere; the saved anchor keeps the orb
-  centered while the window resizes (100×100 ↔ 380×N) as text streams in. The
-  view height is computed by the page and bridged to Swift via
-  `webkit.messageHandlers.overlay` (`resize`, `drag`, `dragEnd`, `hide`,
-  `openMicSettings`).
-- **Auto listen + optional wake word:** the page uses Web Audio VAD to detect
-  speech automatically (silence ends the utterance), or requires a trigger phrase
-  (default “hey live”) by transcribing locally via `/api/remote/transcribe` before
-  asking `/api/ask`. Listening pauses while thinking/speaking; toggling Auto
-  listen off releases the mic.
-- **Streaming text + timestamps:** replies stream into a compact bubble that
-  stays while audio plays and auto-hides 2.8 s after text+audio finish; the
-  dropdown view shows chat bubbles with local timestamps.
+- **Hover → chevron (right) + mute/listen toggle (left):** hovering the orb
+  reveals the dropdown chevron on the right and a matching mic toggle on the
+  left (mutes/resumes Auto listen, persists, releases/restarts the mic and stays
+  visible while muted). Clicking the chevron opens the orb-themed panel — warm
+  black glass, ember glow, faint stardust, orange accents — with timestamped
+  chat, ask input, Auto listen/Wake word, trigger phrase, Start/Stop, **Clear**,
+  Dashboard link, reload and hide. Tap the orb to push-to-talk or drag the orb,
+  bubble, or panel background anywhere; the saved anchor keeps the orb centered
+  while the window resizes (100×100 ↔ 380×N) as text streams in. The view is
+  bridged to Swift via `webkit.messageHandlers.overlay` (`resize`, `drag`,
+  `dragEnd`, `hide`, `openMicSettings`).
+- **Auto listen + optional wake word:** the page uses Web Audio VAD (50 ms
+  ticks, 600 ms silence end) to detect speech automatically, or requires a
+  trigger phrase (default “hey live”) by transcribing locally via
+  `/api/remote/transcribe` before asking `/api/ask`. Listening pauses while
+  thinking/speaking; toggling Auto listen off or using the left mute toggle
+  releases the mic.
+- **Streaming text + timestamps + Clear:** replies stream into a compact bubble
+  (≤ ~1.3 s) that stays while audio plays and auto-hides 2.8 s after text+audio
+  finish; the dropdown view shows chat bubbles with local timestamps. **Clear**
+  empties the conversation and skips existing replies so polling does not
+  restore them; new messages appear normally.
 - **Voice equalizer ring:** a Canvas ring around the orb animates while the
   session is live/listening/recording/speaking — orange bars for microphone
   input, cyan bars for TTS output, with an animated dashed border.

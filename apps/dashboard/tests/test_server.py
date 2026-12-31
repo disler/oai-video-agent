@@ -1370,7 +1370,8 @@ class ApiSessionTests(ApiTestCase):
         if os.name == "nt":
             self.assertEqual(
                 kwargs["creationflags"],
-                getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+                getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
             )
         else:
             self.assertIs(kwargs["start_new_session"], True)
@@ -1475,6 +1476,36 @@ class ApiSessionTests(ApiTestCase):
         status, body = self.post("/api/session/start", {})
         self.assertEqual(status, 200)
         self.assertEqual(len(self.spawned), 2)
+
+    def test_session_state_persists_and_is_adopted_after_dashboard_reload(self):
+        self.create_venv_python()
+        status, body = self.post("/api/session/start", {})
+        self.assertEqual(status, 200, body)
+        proc = self.spawned[0]["process"]
+        self.make_run("run-adopt", {"t": 1, "event": "session.started"})
+        _, session = self.get_json("/api/session")
+        self.assertEqual(session["run_id"], "run-adopt")
+        saved = json.loads((self.data / "session.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved["pid"], proc.pid)
+        self.assertEqual(saved["run_id"], "run-adopt")
+        # Simulate a dashboard reload: a fresh manager reads session.json, adopts
+        # the still-running pid and refuses to spawn a duplicate session.
+        with mock.patch.object(
+            dashboard_server, "_pid_alive", side_effect=lambda pid: pid == proc.pid
+        ):
+            reloaded = dashboard_server.SessionManager(self.server)
+            adopted = reloaded.status([])
+            self.assertIs(adopted["running"], True)
+            self.assertEqual(adopted["pid"], proc.pid)
+            self.assertEqual(adopted["run_id"], "run-adopt")
+            status, body = reloaded.start({})
+            self.assertEqual(status, 409)
+            self.assertIn("already running", body["error"])
+            self.assertEqual(len(self.spawned), 1)
+            with mock.patch.object(dashboard_server, "_pid_alive", return_value=False):
+                ended = reloaded.status([])
+            self.assertIs(ended["running"], False)
+            self.assertFalse((self.data / "session.json").exists())
 
     def test_session_tracks_the_new_run_and_clean_exit(self):
         self.create_venv_python()
@@ -2315,6 +2346,7 @@ class RemoteVoiceTests(ApiTestCase):
         status, body = self.get_json(f"/api/remote/replies?run={run_id}")
         self.assertEqual(status, 200)
         self.assertEqual(body["run"], run_id)
+        self.assertEqual(body["total"], 2)
         self.assertEqual(len(body["replies"]), 2)
         first, second = body["replies"]
         self.assertEqual(first["text"], "First answer.")
@@ -2418,6 +2450,9 @@ class RemoteVoiceTests(ApiTestCase):
             'class="galaxy-dust"',
             'class="galaxy-spark"',
             'id="expandBtn"',
+            'id="muteBtn"',
+            'id="clearChatBtn"',
+            'class="mute-btn"',
             'id="textBubble"',
             'id="summaryText"',
             'id="statusLine"',
@@ -2446,10 +2481,13 @@ class RemoteVoiceTests(ApiTestCase):
             "MediaRecorder",
             "AudioContext",
             "startAutoListen",
+            "setAutoListen",
             "requestMicAccess",
             "matchWake",
             "kickEq",
             "drawEq",
+            "function clearChat",
+            "clearChatBtn",
             "/api/remote/voice?run=",
             "/api/remote/transcribe",
             "/api/remote/replies?run=",

@@ -55,6 +55,13 @@ PIPER_DIR = DATA_DIR / "models" / "piper"
 CHATTERBOX_VENV = HERE / ".tts-venv"
 TTS_WORKER = HERE / "tts_worker.py"
 
+def _no_window_kwargs() -> dict:
+    """Windows: keep console children (PowerShell, Piper, whisper) silent."""
+    if os.name == "nt":
+        return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
+    return {}
+
+
 ENGINE_CHOICES = ("auto", "chatterbox", "kokoro", "piper", "sapi")
 AUTO_ORDER = ("chatterbox", "kokoro", "piper", "sapi")
 DEFAULT_KOKORO_VOICE = "af_heart"
@@ -224,6 +231,7 @@ def sapi_voices() -> list[str]:
             text=True,
             timeout=15,
             check=False,
+            **_no_window_kwargs(),
         )
     except (OSError, subprocess.SubprocessError):
         return []
@@ -591,7 +599,15 @@ def _synthesize_piper(text: str, output: Path, voice: str | None, speed: float) 
         args += ["--length_scale", f"{1.0 / rate:.3f}"]
     started = time.perf_counter()
     try:
-        done = subprocess.run(args, input=text, capture_output=True, text=True, timeout=120, check=False)
+        done = subprocess.run(
+            args,
+            input=text,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+            **_no_window_kwargs(),
+        )
     except (OSError, subprocess.SubprocessError) as exc:
         raise TTSError(f"Could not run Piper: {exc}") from exc
     if done.returncode != 0 or not output.is_file() or output.stat().st_size < 44:
@@ -652,6 +668,7 @@ def _synthesize_system(text: str, output: Path, voice: str | None, speed: float 
                 text=True,
                 timeout=90,
                 check=False,
+                **_no_window_kwargs(),
             )
         finally:
             try:
@@ -866,6 +883,29 @@ def _whisper_command() -> list[str] | None:
     return None
 
 
+def _faster_whisper_audio(path: Path):
+    """Load a 16 kHz mono 16-bit PCM WAV as float32 samples for faster-whisper.
+
+    This bypasses faster-whisper's own PyAV decoder, which can be incompatible
+    with the PyAV version pinned for the upstream WebRTC helpers. Returns None
+    when the file is not a format we can decode here (the CLI path handles it).
+    """
+    try:
+        import numpy as np
+
+        with wave.open(str(path), "rb") as audio:
+            if audio.getsampwidth() != 2 or audio.getframerate() != 16000:
+                return None
+            channels = audio.getnchannels()
+            frames = audio.readframes(audio.getnframes())
+        samples = np.frombuffer(frames, dtype="<i2").astype("float32") / 32768.0
+        if channels > 1:
+            samples = samples.reshape(-1, channels).mean(axis=1)
+        return samples
+    except Exception:
+        return None
+
+
 def transcribe_file(path: Path, model: str | None = None) -> str:
     """Transcribe a WAV/audio file using local Whisper (or faster-whisper when installed)."""
     path = Path(path)
@@ -873,18 +913,27 @@ def transcribe_file(path: Path, model: str | None = None) -> str:
         raise FileNotFoundError(path)
     model = model or os.environ.get("WHISPER_MODEL", "base")
     # faster-whisper is optional; it is not in the locked venv but may be installed
-    # by a user. It accepts a file path directly, so no numpy is required here.
-    try:
-        from faster_whisper import WhisperModel  # type: ignore
+    # by a user. It keeps the model loaded in this process, so after the first call
+    # a short utterance transcribes in a fraction of a second instead of reloading
+    # the whisper CLI model (~4 s).
+    global _FASTER_MODEL, _FASTER_MODEL_NAME, _FASTER_DISABLED
+    if not _FASTER_DISABLED:
+        try:
+            from faster_whisper import WhisperModel  # type: ignore
 
-        global _FASTER_MODEL, _FASTER_MODEL_NAME
-        if _FASTER_MODEL is None or _FASTER_MODEL_NAME != model:
-            _FASTER_MODEL = WhisperModel(model, device="cpu", compute_type="int8")
-            _FASTER_MODEL_NAME = model
-        segments, _info = _FASTER_MODEL.transcribe(str(path), language="en", vad_filter=True)
-        return " ".join(segment.text.strip() for segment in segments).strip()
-    except ImportError:
-        pass
+            samples = _faster_whisper_audio(path)
+            if samples is not None:
+                if _FASTER_MODEL is None or _FASTER_MODEL_NAME != model:
+                    _FASTER_MODEL = WhisperModel(model, device="cpu", compute_type="int8")
+                    _FASTER_MODEL_NAME = model
+                segments, _info = _FASTER_MODEL.transcribe(samples, language="en", vad_filter=True)
+                return " ".join(segment.text.strip() for segment in segments).strip()
+        except ImportError:
+            _FASTER_DISABLED = True
+        except Exception:
+            # Missing model download, a broken optional install, etc.: fall back
+            # to the whisper CLI so voice still works.
+            _FASTER_DISABLED = True
     command = _whisper_command()
     if not command:
         raise RuntimeError(
@@ -916,6 +965,7 @@ def transcribe_file(path: Path, model: str | None = None) -> str:
             text=True,
             timeout=240,
             check=False,
+            **_no_window_kwargs(),
         )
         transcript = Path(tmp) / f"{path.stem}.txt"
         if done.returncode == 0 and transcript.is_file():
@@ -929,6 +979,7 @@ def transcribe_file(path: Path, model: str | None = None) -> str:
 
 _FASTER_MODEL = None
 _FASTER_MODEL_NAME = None
+_FASTER_DISABLED = False
 
 
 class Microphone:

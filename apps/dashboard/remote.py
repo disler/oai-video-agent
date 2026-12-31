@@ -28,6 +28,7 @@ SCREEN_AGENT = HERE.parent / "screen-agent"
 DATA = SCREEN_AGENT / ".data"
 TOKEN_PATH = DATA / "dashboard-token.txt"
 DEFAULT_PORT = 8765
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
 
 
 def read_token() -> str:
@@ -101,6 +102,7 @@ def tailscale_info() -> dict:
             text=True,
             timeout=8,
             check=False,
+            creationflags=NO_WINDOW,
         )
         if done.returncode == 0 and done.stdout.strip():
             status = json.loads(done.stdout)
@@ -117,7 +119,12 @@ def tailscale_info() -> dict:
     if not info["ips"]:
         try:
             done = subprocess.run(
-                [exe, "ip", "-4"], capture_output=True, text=True, timeout=5, check=False
+                [exe, "ip", "-4"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+                creationflags=NO_WINDOW,
             )
             if done.returncode == 0:
                 info["ips"] = [line.strip() for line in done.stdout.splitlines() if line.strip()]

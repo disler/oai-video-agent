@@ -38,6 +38,10 @@ from urllib.parse import parse_qs, quote, urlparse
 from fold import Fold
 
 HERE = Path(__file__).resolve().parent
+# Windows: never allocate a visible console for child processes (ffmpeg, whisper,
+# PowerShell, pi agents or the live session); the dashboard usually runs under
+# pythonw.exe with no console of its own.
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
 SCREEN_AGENT = HERE.parent / "screen-agent"
 DATA = SCREEN_AGENT / ".data"
 RUNS = DATA / "runs"
@@ -47,6 +51,7 @@ CONTROL = "control.jsonl"
 SETTINGS_NAME = "settings.json"
 SESSION_LOG_NAME = "dashboard-session.log"
 STATE_NAME = "dashboard.json"
+SESSION_STATE_NAME = "session.json"
 TOKEN_NAME = "dashboard-token.txt"
 COOKIE_NAME = "gpt_live_token"
 REMOTE_DIR_NAME = "remote"
@@ -544,6 +549,7 @@ def sapi_voice_names(server):
                     text=True,
                     timeout=15,
                     check=False,
+                    creationflags=NO_WINDOW,
                 )
                 if done.returncode == 0:
                     names = [line.strip() for line in done.stdout.splitlines() if line.strip()]
@@ -802,6 +808,7 @@ def convert_to_wav(source, target, timeout=60):
             text=True,
             timeout=timeout,
             check=False,
+            creationflags=NO_WINDOW,
         )
     except subprocess.TimeoutExpired as exc:
         raise ValueError("Audio conversion timed out.") from exc
@@ -900,7 +907,7 @@ def run_replies(server, wanted="latest"):
                 "tts_voice": event.get("tts_voice"),
             }
         )
-    return {"ok": True, "run": run["id"], "replies": replies[-30:]}
+    return {"ok": True, "run": run["id"], "total": len(replies), "replies": replies[-30:]}
 
 
 def live_run_for_question(server, wanted=None):
@@ -967,7 +974,7 @@ class TtsPreviewService:
         env["PYTHONUNBUFFERED"] = "1"
         env.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
         env.setdefault("TQDM_DISABLE", "1")
-        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+        flags = NO_WINDOW
         with log_path.open("ab", buffering=0) as log:
             log.write(f"\n--- start {time.strftime('%Y-%m-%d %H:%M:%S')} ---\n".encode())
             self.proc = self.server.popen(
@@ -1156,8 +1163,80 @@ def _wait_exit(process, seconds):
         time.sleep(0.05)
 
 
+def _pid_alive(pid):
+    """True when an OS process with this pid is still running."""
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            kernel32 = ctypes.windll.kernel32
+            kernel32.OpenProcess.restype = ctypes.c_void_p
+            kernel32.OpenProcess.argtypes = [ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
+            kernel32.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
+            kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+            # PROCESS_QUERY_LIMITED_INFORMATION
+            handle = kernel32.OpenProcess(0x1000, 0, int(pid))
+            if not handle:
+                return False
+            try:
+                code = ctypes.c_ulong()
+                if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                    return False
+                return code.value == 259  # STILL_ACTIVE
+            finally:
+                kernel32.CloseHandle(handle)
+        except Exception:
+            return False
+    try:
+        os.kill(int(pid), 0)
+    except OSError:
+        return False
+    return True
+
+
+def _wait_pid(pid, seconds):
+    """Wait up to ``seconds`` for an adopted pid to exit."""
+    deadline = time.monotonic() + max(0.0, seconds)
+    while True:
+        if not _pid_alive(pid):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
+
+
+def _terminate_pid(pid):
+    """Force-stop an adopted session tree when there is no Popen handle."""
+    if not isinstance(pid, int) or pid <= 0:
+        return
+    if os.name == "nt":
+        try:
+            subprocess.run(
+                ["taskkill", "/PID", str(pid), "/T", "/F"],
+                capture_output=True,
+                timeout=10,
+                check=False,
+                creationflags=NO_WINDOW,
+            )
+        except (OSError, subprocess.SubprocessError):
+            pass
+    else:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+
+
 class SessionManager:
-    """Starts, tracks and stops the screen-agent process launched from the dashboard."""
+    """Starts, tracks and stops the screen-agent process launched from the dashboard.
+
+    The session pid/run is persisted in ``.data/session.json`` so a dashboard
+    reload (in-place code reload or server restart) adopts a still-running
+    session instead of reporting it stopped and spawning duplicates on the next
+    voice command.
+    """
 
     def __init__(self, dashboard):
         self.dashboard = dashboard
@@ -1170,13 +1249,85 @@ class SessionManager:
         self.message = ""
         self.known_runs = set()
         self.stop_wait = STOP_WAIT
+        self.state_path = Path(dashboard.data_dir) / SESSION_STATE_NAME
+        self._load_state()
+
+    def _load_state(self):
+        try:
+            data = json.loads(self.state_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if not isinstance(data, dict):
+            return
+        pid = data.get("pid")
+        if not isinstance(pid, int) or not _pid_alive(pid):
+            self._clear_state()
+            return
+        self.pid = pid
+        started = data.get("started_at")
+        self.started_at = float(started) if isinstance(started, (int, float)) else None
+        run_id = data.get("run_id")
+        self.run_id = run_id if isinstance(run_id, str) and run_id else None
+        known = data.get("known_runs")
+        self.known_runs = {item for item in known if isinstance(item, str)} if isinstance(known, list) else set()
+        self.message = "Session adopted after dashboard restart."
+
+    def _save_state(self):
+        if self.pid is None:
+            return
+        payload = {
+            "pid": self.pid,
+            "run_id": self.run_id,
+            "started_at": self.started_at,
+            "known_runs": sorted(self.known_runs)[-80:],
+            "saved_at": round(time.time(), 3),
+        }
+        try:
+            self.state_path.parent.mkdir(parents=True, exist_ok=True)
+            fd, temp = tempfile.mkstemp(prefix=".session.", suffix=".tmp", dir=str(self.state_path.parent))
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    json.dump(payload, handle)
+                os.replace(temp, self.state_path)
+            except BaseException:
+                try:
+                    os.unlink(temp)
+                except OSError:
+                    pass
+                raise
+        except OSError:
+            pass
+
+    def _clear_state(self):
+        try:
+            self.state_path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
     def _running(self):
-        return self.process is not None and self.process.poll() is None
+        if self.process is not None:
+            return self.process.poll() is None
+        return self.pid is not None and _pid_alive(self.pid)
 
     def _refresh(self, runs=None):
         """Update run id and exit info. The lock must be held."""
         if self.process is None:
+            # Session adopted from a previous dashboard process.
+            if self.pid is not None and not _pid_alive(self.pid):
+                if self.exit_code is None:
+                    self.exit_code = 0
+                self.message = "Session ended."
+                self.pid = None
+                self._clear_state()
+                return
+            if self.run_id is None and self.started_at is not None and self.pid is not None:
+                if runs is None:
+                    runs = self.dashboard.runs()
+                for run in runs:
+                    if run["changed"] >= self.started_at - 1.0 and run["id"] not in self.known_runs:
+                        self.run_id = run["id"]
+                        self._save_state()
+                        break
             return
         if self.process.poll() is not None and self.exit_code is None:
             self.exit_code = self.process.returncode
@@ -1187,12 +1338,15 @@ class SessionManager:
                     self.message = (
                         f"Session exited with code {self.exit_code}. Open the log tail for details."
                     )
+            self._clear_state()
         if self.run_id is None and self.started_at is not None:
             if runs is None:
                 runs = self.dashboard.runs()
             for run in runs:
                 if run["changed"] >= self.started_at - 1.0 and run["id"] not in self.known_runs:
                     self.run_id = run["id"]
+                    if self.process.poll() is None:
+                        self._save_state()
                     break
 
     def status(self, runs=None):
@@ -1274,7 +1428,9 @@ class SessionManager:
                 "env": env,
             }
             if os.name == "nt":
-                kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                kwargs["creationflags"] = NO_WINDOW | getattr(
+                    subprocess, "CREATE_NEW_PROCESS_GROUP", 0
+                )
             else:
                 kwargs["start_new_session"] = True
             try:
@@ -1295,6 +1451,7 @@ class SessionManager:
             self.run_id = None
             self.exit_code = None
             self.message = ""
+            self._save_state()
             return 200, {"ok": True, "pid": self.pid, "run_id": self.run_id}
 
     def stop(self):
@@ -1315,25 +1472,36 @@ class SessionManager:
                 self.run_id = live["id"]
             run_id = live["id"] if live is not None else self.run_id
             process = self.process
+            pid = self.pid
             running = self._running()
+            if running and pid is not None:
+                self._save_state()
         forced = False
         if running:
-            exited = _wait_exit(process, self.stop_wait)
+            exited = (
+                _wait_exit(process, self.stop_wait)
+                if process is not None
+                else _wait_pid(pid, self.stop_wait)
+            )
             if not exited:
                 forced = True
-                try:
-                    process.terminate()
-                except OSError:
-                    pass
-                if not _wait_exit(process, 2.0):
+                if process is not None:
                     try:
-                        process.kill()
+                        process.terminate()
                     except OSError:
                         pass
-                    _wait_exit(process, 1.0)
+                    if not _wait_exit(process, 2.0):
+                        try:
+                            process.kill()
+                        except OSError:
+                            pass
+                        _wait_exit(process, 1.0)
+                else:
+                    _terminate_pid(pid)
+                    _wait_pid(pid, 2.0)
             with self.lock:
                 self._refresh()
-                code = process.poll()
+                code = process.poll() if process is not None else (0 if not _pid_alive(pid) else None)
                 if code is not None:
                     self.exit_code = code
                     self.message = (
@@ -1341,6 +1509,10 @@ class SessionManager:
                         if code == 0
                         else f"Session stopped (exit code {code}). Open the log tail for details."
                     )
+                    self._clear_state()
+                    if process is None:
+                        self.pid = None
+        alive = process.poll() is None if process is not None else _pid_alive(pid)
         if wrote:
             message = "Stop requested for the live run."
         elif live is not None:
@@ -1350,7 +1522,7 @@ class SessionManager:
         if running:
             if forced:
                 message += " The dashboard-started session was terminated."
-            elif process.poll() is not None:
+            elif not alive:
                 message += " The dashboard-started session exited."
             else:
                 message += " The dashboard-started session is still shutting down."
@@ -1699,7 +1871,7 @@ def open_app_window(url):
             if os.name == "nt":
                 flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(
                     subprocess, "CREATE_NEW_PROCESS_GROUP", 0
-                )
+                ) | NO_WINDOW
             subprocess.Popen(
                 [str(exe), f"--app={url}", "--window-size=1440,980"],
                 stdin=subprocess.DEVNULL,

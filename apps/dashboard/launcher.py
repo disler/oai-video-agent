@@ -33,6 +33,7 @@ STATE_PATH = DATA / "dashboard.json"
 LOG_PATH = DATA / "dashboard-server.log"
 DEFAULT_PORT = 8765
 SERVER = HERE / "server.py"
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
 
 
 def emit(payload: dict, text: str | None = None) -> None:
@@ -119,9 +120,7 @@ def start_server(port: int = DEFAULT_PORT) -> str:
     env.setdefault("PYTHONUNBUFFERED", "1")
     flags = 0
     if os.name == "nt":
-        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(
-            subprocess, "CREATE_NEW_PROCESS_GROUP", 0
-        )
+        flags = NO_WINDOW | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
     with LOG_PATH.open("ab") as log:
         log.write(f"\n--- launcher start {time.strftime('%Y-%m-%d %H:%M:%S')} ---\n".encode())
@@ -231,6 +230,7 @@ def stop_server() -> dict:
             capture_output=True,
             timeout=15,
             check=False,
+            creationflags=NO_WINDOW,
         )
     else:
         try:

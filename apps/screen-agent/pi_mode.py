@@ -49,7 +49,10 @@ def launch_command(command):
 
 def _process_kwargs():
     if os.name == "nt":
-        return {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}
+        return {
+            "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        }
     return {"start_new_session": True}
 
 
@@ -479,6 +482,7 @@ class Agents:
                         capture_output=True,
                         timeout=10,
                         check=False,
+                        **_process_kwargs(),
                     )
                     if proc.returncode is None:
                         proc.kill()
