@@ -1810,12 +1810,14 @@ def ask_run(server, body):
         run = runs[0]
     if run is None:
         return 400, {"ok": False, "error": "No run yet. Start a session first."}
+    origin = body.get("from")
+    source = origin if origin in ("dashboard", "remote", "overlay") else "dashboard"
     written = append_control(
         run["path"].parent,
         {
             "type": "ask",
             "text": text,
-            "from": "dashboard",
+            "from": source,
             "at": round(time.time(), 3),
         },
     )

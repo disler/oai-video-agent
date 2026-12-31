@@ -1647,6 +1647,20 @@ class ApiAskTests(ApiTestCase):
             sorted(p.name for p in log.parent.iterdir()), ["control.jsonl", "events.jsonl"]
         )
 
+    def test_ask_accepts_remote_origin_for_remote_audio_suppression(self):
+        log = self.make_run("run-remote", {"t": 1, "event": "session.started"})
+        status, body = self.post("/api/ask", {"text": "from overlay", "from": "remote"})
+        self.assertEqual(status, 200, body)
+        ask = json.loads((log.parent / "control.jsonl").read_text(encoding="utf-8").strip())
+        self.assertEqual(ask["from"], "remote")
+        status, body = self.post("/api/ask", {"text": "second", "from": "not-a-source"})
+        self.assertEqual(status, 200, body)
+        asks = [
+            json.loads(line)
+            for line in (log.parent / "control.jsonl").read_text(encoding="utf-8").splitlines()
+        ]
+        self.assertEqual(asks[-1]["from"], "dashboard")
+
     def test_ask_chooses_explicit_pinned_or_newest_and_validates_run(self):
         self.make_run("run-a", {"t": 1, "event": "session.started"}, age=10)
         self.make_run("run-b", {"t": 1, "event": "session.started"}, age=0)
@@ -2490,6 +2504,7 @@ class RemoteVoiceTests(ApiTestCase):
             "drawEq",
             "function clearChat",
             "clearChatBtn",
+            'from: "remote"',
             "/api/remote/voice?run=",
             "/api/remote/transcribe",
             "/api/remote/replies?run=",

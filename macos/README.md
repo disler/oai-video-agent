@@ -69,16 +69,18 @@ with a borderless transparent `NSPanel` that loads `/overlay` from the PC in a
   bridged to Swift via `webkit.messageHandlers.overlay` (`resize`, `drag`,
   `dragEnd`, `hide`, `openMicSettings`).
 - **Auto listen + optional wake word:** the page uses Web Audio VAD (50 ms
-  ticks, 600 ms silence end) to detect speech automatically, or requires a
+  ticks, 550 ms silence end) to detect speech automatically, or requires a
   trigger phrase (default “hey live”) by transcribing locally via
-  `/api/remote/transcribe` before asking `/api/ask`. Listening pauses while
-  thinking/speaking; toggling Auto listen off or using the left mute toggle
-  releases the mic.
+  `/api/remote/transcribe` before asking `/api/ask` with `"from":"remote"`.
+  Listening pauses while thinking/speaking; toggling Auto listen off or using
+  the left mute toggle releases the mic. Remote questions skip PC playback
+  (`local_live._say` still synthesizes the WAV and logs `reply` immediately),
+  so the Mac is the only device that speaks the answer.
 - **Streaming text + timestamps + Clear:** replies stream into a compact bubble
-  (≤ ~1.3 s) that stays while audio plays and auto-hides 2.8 s after text+audio
-  finish; the dropdown view shows chat bubbles with local timestamps. **Clear**
-  empties the conversation and skips existing replies so polling does not
-  restore them; new messages appear normally.
+  (36 ticks × 10 ms ≈ 0.36 s max) that stays while audio plays and auto-hides
+  2.8 s after text+audio finish; the dropdown view shows chat bubbles with local
+  timestamps. **Clear** empties the conversation and skips existing replies so
+  polling does not restore them; new messages appear normally.
 - **Voice equalizer ring:** a Canvas ring around the orb animates while the
   session is live/listening/recording/speaking — orange bars for microphone
   input, cyan bars for TTS output, with an animated dashed border.

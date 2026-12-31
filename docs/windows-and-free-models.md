@@ -530,7 +530,7 @@ top bar below 1080 px; no horizontal page overflow at phone widths.
 When the PC is reached through RustDesk (which does not carry the MacBook's microphone), use the browser on the MacBook/phone through an HTTPS tunnel — Tailscale Serve (recommended) or Cloudflare Tunnel. The server still binds `127.0.0.1:8765`; it exposes:
 
 - `/remote` (`remote.html`): mobile-first voice console — Start/Stop session, big push-to-talk orb (MediaRecorder captures the local mic), live transcript + reply bubbles, automatic Web Audio playback of `speech-N.wav` plus Replay. `POST /api/remote/voice` converts with ffmpeg, transcribes with local Whisper via `tts_cli.py serve`, and appends a `control.jsonl` ask with `"from":"remote"`. `GET /api/remote/replies` + `GET /api/audio` deliver reply text (with wall-clock `at` timestamps) and WAVs. The full dashboard (`/`) also works remotely for models, voice, previews and all panels.
-- `/overlay` (`overlay.html`): compact Skydive-style widget loaded by `GPT-Live Overlay.app`. Starts as a 100×100 transparent window showing only a 64 px black-and-orange animated galaxy orb; hover reveals the dropdown chevron on the right and a mute/listen mic toggle on the left (toggles/persists Auto listen, releases/restarts the mic, stays visible while muted). The chevron opens a **380 px orb-themed panel** (warm black glass, ember glow, faint stardust, orange accents, single-row footer) with timestamped chat, ask input, **Auto listen** and **Wake word** settings, trigger phrase, Start/Stop, **Clear**, Dashboard link, reload/hide. **Clear** empties the conversation and skips old replies using `/api/remote/replies`'s `total` count so polling does not restore them. A Canvas equalizer ring shows orange input bars and cyan TTS-output bars plus an animated dashed border. Auto listen uses Web Audio VAD ticking every 50 ms (600 ms silence end); wake-word mode posts clips to `POST /api/remote/transcribe` (local Whisper, no ask) and only sends trigger-matched text to `/api/ask`. Replies stream into a bubble (≤ ~1.3 s) and auto-hide 2.8 s after text+audio finish. Drag from the orb/bubble/panel background; position is saved. Microphone errors show **Allow microphone** and **Mic settings** buttons and retry every 3.5 s.
+- `/overlay` (`overlay.html`): compact Skydive-style widget loaded by `GPT-Live Overlay.app`. Starts as a 100×100 transparent window showing only a 64 px black-and-orange animated galaxy orb; hover reveals the dropdown chevron on the right and a mute/listen mic toggle on the left (toggles/persists Auto listen, releases/restarts the mic, stays visible while muted). The chevron opens a **380 px orb-themed panel** (warm black glass, ember glow, faint stardust, orange accents, single-row footer) with timestamped chat, ask input, **Auto listen** and **Wake word** settings, trigger phrase, Start/Stop, **Clear**, Dashboard link, reload/hide. **Clear** empties the conversation and skips old replies using `/api/remote/replies`'s `total` count so polling does not restore them. A Canvas equalizer ring shows orange input bars and cyan TTS-output bars plus an animated dashed border. Auto listen uses Web Audio VAD ticking every 50 ms (550 ms silence end); wake-word mode posts clips to `POST /api/remote/transcribe` (local Whisper, no ask) and only sends trigger-matched text to `/api/ask` with `"from":"remote"`. Replies stream into a bubble (36 ticks × 10 ms ≈ 0.36 s max) and auto-hide 2.8 s after text+audio finish; reply polling while awaiting is 100 ms. Remote questions (`from:"remote"` from `/api/remote/voice` or overlay `/api/ask`) are synthesized and logged as `reply` immediately but `local_live._say` skips `play_fn` on the PC, so only the Mac/remote client speaks (no PC+Mac double audio); local dashboard questions still play on the PC. Drag from the orb/bubble/panel background; position is saved. Microphone errors show **Allow microphone** and **Mic settings** buttons and retry every 3.5 s.
 - **Silent Windows + no duplicates:** all dashboard and screen-agent console children use `CREATE_NO_WINDOW` (session, ffmpeg, SAPI PowerShell, tts worker, screen helper, pi agents, Whisper fallback, taskkill, Tailscale checks), so voice reactions never pop up terminal windows. `SessionManager` persists the live session pid/run in `.data/session.json` and adopts it after an in-place reload/restart, returning 409 on a duplicate start instead of spawning another `agent.py live`. Optional `faster-whisper` installed in the agent venv keeps Whisper warm in the preview/STT worker: measured ~0.62 s warm transcription vs ~4.3 s with the CLI loading `base` each call.
 - **Token auth** (`DASHBOARD_TOKEN` or `.data/dashboard-token.txt` from `just remote token`): when set, all pages (`/`, `/remote`, `/overlay`) and `/api/*` routes require the token (Unlock page, HttpOnly `gpt_live_token` cookie, Bearer/header/`?token=` accepted); `GET /api/health` stays open for the launcher. `just remote rotate` invalidates old cookies; delete the token file to disable login for local-only use.
 - **Commands:** `just remote token|rotate|status|url` (status detects Tailscale and prints Serve/Cloudflare commands and shareable URLs).
@@ -708,11 +708,11 @@ used), `speech-N.wav`, `voice-*.wav`, and `agents/<name>/` for pi agents.
 ## 11. Tests
 
 ```powershell
-# screen-agent: 178 tests, 47 skipped on Windows (herdr sockets, POSIX pty)
+# screen-agent: 179 tests, 47 skipped on Windows (herdr sockets, POSIX pty)
 cd apps\screen-agent
 uv run --locked python -m unittest discover -s tests -v
 
-# dashboard: 124 tests on Windows, 3.9+ stdlib only
+# dashboard: 125 tests on Windows, 3.9+ stdlib only
 cd ..\dashboard
 python -m unittest discover -s tests -v
 
@@ -821,8 +821,17 @@ just check
     and transcribed through `/api/remote/transcribe` twice: 2.15 s first call
     (model load), **0.71 s warm** (STT 0.62 s) with `faster-whisper`, and no
     new Windows Terminal processes or visible terminal windows. Overlay
-    timings were reduced (VAD 50 ms tick / 600 ms silence, await reply poll
-    180 ms, session poll 200 ms, streaming ≤ ~1.3 s).
+    timings were reduced (VAD 50 ms tick / 550 ms silence, await reply poll
+    100 ms, initial reply timer 100 ms, session poll 150 ms, streaming
+    36 ticks × 10 ms ≈ 0.36 s). Double audio fix: `POST /api/ask` accepts an
+    optional `from` (overlay sends `"remote"`), `local_live._handle_control`
+    tags remote sources, and `_say(source=...)` still synthesizes `speech-N.wav`
+    and logs `reply` immediately (before local playback) but skips `play_fn`
+    on the PC for remote questions; local dashboard/typed questions still
+    play on the PC. Unit tests cover remote playback suppressed
+    (`self.played == []`, WAV logged) and local playback unchanged. A fresh
+    session (`20261230-193130`, pid `128740`) was started after the change
+    and is running alone with auto listen + wake word re-enabled on the Mac.
   - Remote voice end-to-end (run `20261230-171520`, token auth enabled): a
     Kokoro-generated WAV "What is on the screen right now?" posted to
     `/api/remote/voice` → Whisper transcript matched in 4.3 s → `control.jsonl`

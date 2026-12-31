@@ -449,7 +449,7 @@ const EQ_OUT = new Array(EQ_N).fill(0);
 
 const TEXT_LINGER_MS = 2800;
 const AUTO_MAX_MS = 20000;
-const AUTO_SILENCE_MS = 600;
+const AUTO_SILENCE_MS = 550;
 const AUTO_MIN_MS = 280;
 
 const post = (message) => {
@@ -592,13 +592,13 @@ function startStream(text) {
   streamShown = 0;
   renderStatus();
   const total = streamFull.length;
-  const step = Math.max(1, Math.ceil(total / 80));
+  const step = Math.max(1, Math.ceil(total / 36));
   const tick = () => {
     if (!streaming) return;
     streamShown = Math.min(total, streamShown + step);
     renderStatus();
     if (streamShown < total) {
-      streamTimer = setTimeout(tick, 16);
+      streamTimer = setTimeout(tick, 10);
       return;
     }
     streamTimer = null;
@@ -609,7 +609,7 @@ function startStream(text) {
     }
     renderStatus();
   };
-  streamTimer = setTimeout(tick, 16);
+  streamTimer = setTimeout(tick, 10);
 }
 function setMsg(text) {
   errorText = text || "";
@@ -798,7 +798,7 @@ function onAskQueued(text) {
   awaiting = true;
   setMsg("");
   clearTimeout(replyTimer);
-  replyTimer = setTimeout(async () => { await refreshReplies(); scheduleReplies(); }, 180);
+  replyTimer = setTimeout(async () => { await refreshReplies(); scheduleReplies(); }, 100);
 }
 
 async function refreshReplies() {
@@ -876,7 +876,7 @@ function scheduleReplies() {
     await refreshReplies();
     if (locked) return;
     scheduleReplies();
-  }, awaiting ? 180 : 2000);
+  }, awaiting ? 100 : 2000);
 }
 
 async function refreshState() {
@@ -1415,7 +1415,7 @@ async function ensureLiveSession() {
   }
   const deadline = Date.now() + 25000;
   while (Date.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    await new Promise((resolve) => setTimeout(resolve, 150));
     try {
       const data = await api("/api/state");
       serverState = data;
@@ -1458,7 +1458,7 @@ async function askText(text) {
   busy = true;
   renderStatus();
   try {
-    const body = { text };
+    const body = { text, from: "remote" };
     if (activeRun) body.run = activeRun;
     await api("/api/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     onAskQueued(text);

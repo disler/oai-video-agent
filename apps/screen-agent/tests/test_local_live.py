@@ -745,6 +745,33 @@ class LocalLiveTests(unittest.IsolatedAsyncioTestCase):
         with session.control_path.open("a", encoding="utf-8") as handle:
             handle.write(text)
 
+    async def test_remote_question_logs_audio_without_playing_on_the_pc(self):
+        client = FakeClient([text_reply("Remote answer.")])
+        session = self.make_session(client, voice=True)
+        task = asyncio.create_task(session.run())
+        await asyncio.wait_for(session.ready.wait(), 5)
+        self.control(
+            session,
+            json.dumps({"type": "ask", "text": "From remote", "from": "remote"}) + "\n",
+        )
+        for _ in range(100):
+            if any(e["event"] == "reply" for e in self.events(session)):
+                break
+            await asyncio.sleep(0.05)
+        else:
+            self.fail("remote question was not answered")
+        self.control(session, json.dumps({"type": "stop"}) + "\n")
+        await asyncio.wait_for(task, 5)
+        events = self.events(session)
+        reply = next(e for e in events if e["event"] == "reply")
+        self.assertEqual(reply["text"], "Remote answer.")
+        self.assertEqual(reply["audio_file"], "speech-1.wav")
+        self.assertEqual(reply["audio_samples"], RATE)
+        self.assertTrue((session.folder / "speech-1.wav").is_file())
+        # The WAV is synthesized for the remote client, but the PC stays silent.
+        self.assertEqual(self.synthesized, [("Remote answer.", session.folder / "speech-1.wav")])
+        self.assertEqual(self.played, [])
+
     async def test_microphone_utterance_is_transcribed_and_asked(self):
         client = FakeClient([text_reply("I hear you.")])
         session = self.make_session(client)

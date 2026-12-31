@@ -611,7 +611,7 @@ class LocalLive:
             self.log("model_error", message=clip(message, 600))
             final_text = "Sorry, the model request failed: " + clip(message, 200)
         if final_text:
-            await self._say(final_text)
+            await self._say(final_text, source=item.source)
         # Remember a short text history plus the latest frame for "what changed".
         self.history.append({"role": "user", "content": text})
         self.history.append({"role": "assistant", "content": final_text or "Done."})
@@ -619,8 +619,32 @@ class LocalLive:
         self.last_frame = frame
         return final_text
 
-    async def _say(self, text, record_reply=True):
-        """Speak one reply: log transcript, synthesize/play TTS, log reply."""
+    def _log_reply(self, text, audio_file):
+        extra = {}
+        if audio_file.exists() and self.tts_info:
+            extra = {
+                "tts_engine": self.tts_info.get("engine"),
+                "tts_voice": self.tts_info.get("voice"),
+            }
+            if self.tts_info.get("fallback_from"):
+                extra["tts_fallback_from"] = self.tts_info.get("fallback_from")
+        self.log(
+            "reply",
+            text=text,
+            audio_samples=self.samples,
+            audio_file=audio_file.name if audio_file.exists() else None,
+            **extra,
+        )
+
+    async def _say(self, text, record_reply=True, source="local"):
+        """Synthesize and log one reply; play it on the PC unless it came from remote.
+
+        Questions from remote clients (the phone/Mac voice console or the
+        ``/overlay`` widget) get the reply WAV served to that client, so the PC
+        must not also play it (that was the double audio). The reply event is
+        logged as soon as the WAV exists, before any local playback, so remote
+        clients stream/play without waiting for PC speakers.
+        """
         text = str(text or "").strip()
         if not text:
             return
@@ -631,6 +655,9 @@ class LocalLive:
         audio_file = self.folder / f"speech-{self.audio_turns}.wav"
         audio_seconds = 0.0
         info: dict = {}
+        remote_source = source in ("remote", "overlay")
+        should_play = bool(self.play_audio and not remote_source)
+        logged = False
         if self.play_audio:
             mic = getattr(self, "mic", None)
             if mic is not None:
@@ -651,7 +678,11 @@ class LocalLive:
                     )
                 audio_seconds = local_speech.wav_seconds(audio_file)
                 self.samples += int(audio_seconds * RATE)
-                await asyncio.to_thread(self.play_fn, audio_file)
+                if record_reply:
+                    self._log_reply(text, audio_file)
+                    logged = True
+                if should_play:
+                    await asyncio.to_thread(self.play_fn, audio_file)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -665,22 +696,8 @@ class LocalLive:
             finally:
                 if mic is not None:
                     mic.muted = False
-        if record_reply:
-            extra = {}
-            if audio_file.exists() and self.tts_info:
-                extra = {
-                    "tts_engine": self.tts_info.get("engine"),
-                    "tts_voice": self.tts_info.get("voice"),
-                }
-                if self.tts_info.get("fallback_from"):
-                    extra["tts_fallback_from"] = self.tts_info.get("fallback_from")
-            self.log(
-                "reply",
-                text=text,
-                audio_samples=self.samples,
-                audio_file=audio_file.name if audio_file.exists() else None,
-                **extra,
-            )
+        if record_reply and not logged:
+            self._log_reply(text, audio_file)
 
     # ---- control file, worker, microphone ----
 
@@ -739,7 +756,9 @@ class LocalLive:
             text = str(command.get("text") or "").strip()
             if not text:
                 return
-            self.submit(text[:1000], source="dashboard")
+            origin = str(command.get("from") or "").strip().lower()
+            source = "remote" if origin in ("remote", "overlay") else "dashboard"
+            self.submit(text[:1000], source=source)
             self.note("control_ask", text=text[:200])
 
     async def _worker(self):
